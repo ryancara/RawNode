@@ -7,6 +7,7 @@
 #include "RenderRuntimeTestAccess.h"
 #include "imgio/ImageIOPriv.h"
 #include "persist/DocumentActionsPriv.h"
+#include "ui/Filmstrip.h"
 
 #include <lcms2.h>
 #include <stb_image.h>
@@ -282,7 +283,7 @@ bool sessionGradesAndDestinations() {
   for (const auto &entry : app.filmstrip) app.filmstripSelection.insert(entry.path);
   app.filmstripAnchor = app.filmstrip.back().path;
   app.filmstripMarkFilter = PhotoMark::Reject;
-  CHECK(selectedPhotographsForExport(app).hidden == 4);
+  CHECK(captureFilmstripSelection(app).hidden == 4);
   const auto beforePath = app.path, beforeAnchor = app.filmstripAnchor;
   const auto beforeSelection = app.filmstripSelection;
   const auto beforeLive = bytes(inputSidecarPath(live)), beforeSaved = bytes(inputSidecarPath(saved)),

@@ -7,12 +7,6 @@
 
 struct App;
 
-struct ExportSelection {
-  std::vector<std::string> paths;
-  std::size_t hidden = 0;
-};
-
-ExportSelection selectedPhotographsForExport(const App &app);
 bool canExportCurrent(const App &app);
 
 enum class ExportScope { Current, Selected };

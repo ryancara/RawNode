@@ -13,6 +13,16 @@
 
 namespace fs = std::filesystem;
 
+FilmstripSelection captureFilmstripSelection(const App &app) {
+  FilmstripSelection selection;
+  for (const auto &entry : app.filmstrip) {
+    if (!app.filmstripSelection.count(entry.path)) continue;
+    selection.paths.push_back(entry.path);
+    if (!filmstripEntryVisible(app, entry)) ++selection.hidden;
+  }
+  return selection;
+}
+
 void freeFilmstripTextures(std::vector<FilmstripEntry> &entries) {
   for (FilmstripEntry &e : entries)
     if (e.tex) glDeleteTextures(1, &e.tex);

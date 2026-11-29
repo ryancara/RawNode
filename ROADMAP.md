@@ -36,7 +36,7 @@ The current codebase is a clean base for feature development. New work should re
    through Settings and grade replacement (implemented).
 4. [Configurable commands and input bindings](#configurable-commands-and-input-bindings) (implemented).
 5. [Multi-photo grade/preset application](#multi-photo-grade-and-preset-application)
-   using Filmstrip selection and existing grade persistence.
+   using Filmstrip selection and existing grade persistence (implemented).
 6. [Completion of the practical Step 8 masking core](#masks-and-local-adjustments).
 7. [Performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint).
 8. [Step 9 whole-codebase audit](#step-9--comprehensive-readability-simplicity-and-architecture-audit-planned).
@@ -188,10 +188,10 @@ available in Settings for correction.
 
 ## Multi-photo grade and preset application
 
-**Planned.** Apply a copied full grade or preset to all selected photos in one
-action using the [existing Filmstrip selection](docs/FILMSTRIP_SELECTION.md).
-Validate each destination grade and update its sidecar through the existing
-grade persistence path.
+**Implemented.** The Filmstrip context menu applies a copied full grade or preset
+to the selected photographs. The Preset Panel can apply its selected preset
+to the same destinations. Both use complete replacement and existing grade
+persistence. See the [workflow and Undo limits](docs/FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs).
 
 ## DCTL compatibility
 

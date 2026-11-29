@@ -1,8 +1,8 @@
 # Filmstrip multi-photo selection
 
 Merged as PR #115 (`8845e77`). Selection is transient and independent of the
-photograph open in the editor. [Move to Trash](FILMSTRIP_TRASH.md) extends these
-identities in the next focused milestone; batch export remains separate.
+photograph open in the editor. [Move to Trash](FILMSTRIP_TRASH.md), batch export
+and grade application use the selected paths.
 
 ## Interactions and visible changes
 
@@ -39,6 +39,37 @@ Refreshing or reopening the same canonical folder retains paths still present;
 removed paths and an absent anchor are pruned. A directly opened photograph has
 no additional selection workflow. File-dialog/drop opening retains its existing
 document behaviour and does not implicitly replace batch selection.
+
+## Apply a grade to selected photographs
+
+Right-click in the Filmstrip and choose **Paste Full Grade to Selected** or
+**Apply Preset to Selected…**. For a preset already selected in the **Preset
+Panel**, use **Apply Preset to Selected** there. The confirmation shows the
+total selected and the number hidden by the current filters. The captured
+selection is processed in Filmstrip order. The open photo participates only
+when selected. The selection, anchor, filters and open photo stay in place.
+Cancel leaves all grades and sidecars as they were. The actions are disabled
+during export.
+
+Each operation replaces the complete grade, including the graph, parameters,
+enabled states, Strength, Mask connections, node positions and RAW working and
+Output colour settings. Source-only grades are valid. Each destination retains
+its own photo metadata, including its mark. The workflow accepts a copied full
+grade or a saved preset. Batch Append and node fragments are outside its scope.
+The ordinary Paste, Replace and Append commands still operate on the editor.
+
+For unopened photos, RawNode updates each sidecar atomically without decoding
+the image or running its processors. The editor's Undo command only affects
+its open photo. For a selected open photo, RawNode finishes active edits,
+applies the grade through the editor, records ordinary per-photo history and
+saves immediately. If that save fails, the live grade and Undo step remain
+available. Resolve the reported file problem and use **Save Grade** to retry,
+or use Undo to restore the previous live grade.
+
+Each failure is reported with its path and reason. Missing photos and protected
+sidecars are refused. Other destinations continue, and the result counts
+successful saves and failures independently. Successful saves remain in place
+if another destination fails.
 
 ## Design and regression evidence
 

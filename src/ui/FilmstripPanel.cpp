@@ -117,6 +117,13 @@ void drawFilmstripPanel(App &app, const SaveFailurePrompt &prompt,
     return;
   }
 
+  if (ImGui::BeginPopupContextWindow("Filmstrip grade actions")) {
+    const bool canApply = canApplyGradeToSelected(app);
+    if (ImGui::MenuItem("Paste Full Grade to Selected", nullptr, false, canApply)) pasteFullGradeToSelected(app);
+    if (ImGui::MenuItem("Apply Preset to Selected…", nullptr, false, canApply)) applyPresetToSelected(app);
+    ImGui::EndPopup();
+  }
+
   // GLFW maps the physical macOS Delete key to Backspace. Keep both bindings
   // local to this window; Graph/List and keyboard-consuming widgets retain theirs.
   const auto &io = ImGui::GetIO();

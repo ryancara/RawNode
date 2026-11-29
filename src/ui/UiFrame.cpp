@@ -1,5 +1,6 @@
 #include "ui/UiContext.h"
 #include "ui/CommandTargets.h"
+#include "ui/Filmstrip.h"
 #include "ui/ParamWidgets.h"
 
 #include "persist/DocumentActions.h"
@@ -141,7 +142,7 @@ static void drawExportDialog(App &app) {
       close = ImGui::Button("Done");
     }
   } else {
-    const auto selection = selectedPhotographsForExport(app);
+    const auto selection = captureFilmstripSelection(app);
     const bool currentAvailable = canExportCurrent(app);
     const auto setScope = [&](ExportScope scope) {
       if (dialog.scope == scope) return;
@@ -243,14 +244,19 @@ bool copyGrade(App &app) {
   return true;
 }
 
-bool pasteFromClipboard(App &app) {
-  if (!requireEditableGraph(app)) return false;
+static bool readClipboardTransfer(App &app, PersistTransfer &transfer) {
   const char *clipboard = ImGui::GetClipboardText();
-  PersistTransfer transfer;
   std::string error;
   if (!clipboard || !decodeTransferPayload(clipboard, transfer, error)) {
     app.setStatus("Clipboard does not contain supported RawNode data: " + error); return false;
   }
+  return true;
+}
+
+bool pasteFromClipboard(App &app) {
+  if (!requireEditableGraph(app)) return false;
+  PersistTransfer transfer;
+  if (!readClipboardTransfer(app, transfer)) return false;
   const auto *grade = std::get_if<PersistGrade>(&transfer);
   finishUiEdits(app);
   const bool applied = grade ? applyGrade(app, *grade)
@@ -281,17 +287,21 @@ bool savePresetDialog(App &app, std::string path) {
   });
 }
 
-bool loadPresetDialog(App &app, bool append, std::string path) {
-  if (!requireEditableGraph(app)) return false;
+static bool readPreset(App &app, std::string path, const char *title, PersistGrade &grade) {
   if (path.empty()) {
-    const auto paths = pfd::open_file(append ? "Append Preset" : "Replace Grade from Preset", "",
-                                     {"RawNode grade", "*.json"}).result();
+    const auto paths = pfd::open_file(title, "", {"RawNode grade", "*.json"}).result();
     if (paths.empty()) return false;
     path = paths.front();
   }
-  PersistGrade grade;
   std::string error;
   if (!loadPresetFile(path, grade, error)) { app.setStatus(error); return false; }
+  return true;
+}
+
+bool loadPresetDialog(App &app, bool append, std::string path) {
+  if (!requireEditableGraph(app)) return false;
+  PersistGrade grade;
+  if (!readPreset(app, std::move(path), append ? "Append Preset" : "Replace Grade from Preset", grade)) return false;
   finishUiEdits(app);
   const bool applied = append ? appendGrade(app, grade, selectedNode(app) ? app.selectedNodeId() : std::nullopt) : applyGrade(app, grade);
   if (applied) {
@@ -299,6 +309,65 @@ bool loadPresetDialog(App &app, bool append, std::string path) {
     app.setStatus(append ? "Appended preset" : "Replaced grade from preset");
   }
   return applied;
+}
+
+bool canApplyGradeToSelected(const App &app) {
+  return !app.filmstripSelection.empty() && !app.renderer.exportInProgress();
+}
+
+bool confirmGradeSelection(const std::string &message) {
+  if (!pfd::settings::available()) return false;
+  return pfd::message("Replace selected grades?", message, pfd::choice::ok_cancel,
+                      pfd::icon::warning).result() == pfd::button::ok;
+}
+
+void reportGradeSelection(const std::string &message) {
+  if (pfd::settings::available())
+    pfd::message("Apply grade results", message, pfd::choice::ok, pfd::icon::info).result();
+}
+
+static bool confirmAndApplyGrade(App &app, const PersistGrade &grade,
+                                 const GradeSelectionConfirmation &confirm, const GradeSelectionReport &report) {
+  const auto selection = captureFilmstripSelection(app);
+  if (selection.paths.empty()) return false;
+  const auto confirmation = std::to_string(selection.paths.size()) + " selected, " +
+      std::to_string(selection.hidden) + " hidden by current filters.\n\n"
+      "Existing grades on the selected photographs will be replaced. "
+      "Changes to unopened photographs cannot be undone through the editor's Undo command.";
+  if (!confirm(confirmation)) return false;
+
+  const auto result = applyGradeToPhotographs(app, grade, selection.paths, finishUiEdits);
+  if (!result.error.empty()) {
+    report(result.error);
+    return false;
+  }
+  const auto summary = std::to_string(result.saved) + " saved, " +
+                       std::to_string(result.failures.size()) + " failed.";
+  app.setStatus(summary);
+  std::string details = summary;
+  for (const auto &failure : result.failures) details += "\n\n" + failure;
+  report(details);
+  return result.failures.empty();
+}
+
+bool pasteFullGradeToSelected(App &app, const GradeSelectionConfirmation &confirm, const GradeSelectionReport &report) {
+  if (!canApplyGradeToSelected(app)) return false;
+  PersistTransfer transfer;
+  if (!readClipboardTransfer(app, transfer)) return false;
+  const auto *grade = std::get_if<PersistGrade>(&transfer);
+  if (!grade) {
+    app.setStatus("Copy a full grade before pasting to selected photographs.");
+    return false;
+  }
+  return confirmAndApplyGrade(app, *grade, confirm, report);
+}
+
+bool applyPresetToSelected(App &app, std::string path,
+                           const GradeSelectionConfirmation &confirm, const GradeSelectionReport &report) {
+  if (!canApplyGradeToSelected(app)) return false;
+  PersistGrade grade;
+  if (!readPreset(app, std::move(path), "Apply Preset to Selected", grade)) return false;
+  return confirmAndApplyGrade(app, grade, confirm, report);
 }
 
 static void openUrl(const std::string &url) {

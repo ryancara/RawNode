@@ -70,6 +70,9 @@ void drawPresetPanel(App &app) {
     ImGui::SameLine();
     if (ImGui::Button("Append")) loadPresetDialog(app, true, panel.selectedPath.u8string());
     ImGui::EndDisabled();
+    ImGui::BeginDisabled(panel.selectedPath.empty() || !canApplyGradeToSelected(app));
+    if (ImGui::Button("Apply Preset to Selected")) applyPresetToSelected(app, panel.selectedPath.u8string());
+    ImGui::EndDisabled();
     if (!panel.selectedPath.empty()) {
       const auto relativePath = panel.selectedPath.lexically_relative(panel.contents.path).generic_u8string();
       ImGui::TextWrapped("Selected: %s", relativePath.c_str());
