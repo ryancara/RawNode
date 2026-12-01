@@ -3286,9 +3286,9 @@ static int runSelfTestsImpl() {
             "  output varying float rOut, output varying float gOut, output varying float bOut,\n"
             "  input float unqualified = 2.0, input varying float varyingGain = 3.0,\n"
             "  input uniform half halfGain = 0.5, input uniform unsigned int uintGain = 4,\n"
-            "  input uniform float arrayGain[2] = {5.0, 7.0})\n"
+            "  input uniform float arrayGain[2] = {5.0, 7.0}, int __rawnode_art_preset = 1)\n"
             "{\n"
-            "  rOut = rIn * unqualified * varyingGain * halfGain * uintGain * arrayGain[1];\n"
+            "  rOut = rIn * unqualified * varyingGain * halfGain * uintGain * arrayGain[1] * __rawnode_art_preset;\n"
             "  gOut = gIn; bOut = bIn;\n"
             "}\n";
         if (!script.good()) return fail("ctl exposure rules test write");
@@ -3297,8 +3297,10 @@ static int runSelfTestsImpl() {
       auto exposure = CtlProcessor::create(exposurePath.string(), &exposureError);
       if (!exposure) return fail(("ctl exposure rules load: " + exposureError).c_str());
       const auto exposed = exposure->parameters();
-      if (exposed.size() != 1 || exposed[0].id != "unqualified" || exposed[0].type != ParameterType::Double ||
-          exposed[0].hasRange || std::get<double>(exposed[0].defaultValue) != 2.0)
+      if (exposed.size() != 2 || exposed[0].id != "unqualified" || exposed[0].type != ParameterType::Double ||
+          exposed[0].hasRange || std::get<double>(exposed[0].defaultValue) != 2.0 ||
+          exposed[1].id != "__rawnode_art_preset" || exposed[1].type != ParameterType::Integer ||
+          !exposed[1].persistValue || exposed[1].defaultValue != ParameterValue(1))
         return fail("ctl exposure rules parameters");
 
       const auto checkRed = [&](float factor) {
@@ -3313,6 +3315,11 @@ static int runSelfTestsImpl() {
       if (!checkRed(2.0f * 3.0f * 0.5f * 4.0f * 7.0f)) return fail("ctl hidden input defaults");
       if (!exposure->setParameterValue("unqualified", 1.0) || !checkRed(3.0f * 0.5f * 4.0f * 7.0f))
         return fail("ctl unqualified uniform parameter");
+      // A CTL argument can use the identifier formerly used by the ART preset control.
+      constexpr float hiddenGain = 3.0f * 0.5f * 4.0f * 7.0f;
+      if (!exposure->setParameterValue("__rawnode_art_preset", 3) || !checkRed(hiddenGain * 3.0f) ||
+          !exposure->resetParameter("__rawnode_art_preset") || !checkRed(hiddenGain))
+        return fail("standard CTL parameter with legacy ART preset selector name");
       exposure.reset();
       fs::remove(exposurePath);
     }
@@ -3453,6 +3460,18 @@ static int runSelfTestsImpl() {
     if (CtlProcessor::create(badImportPath.string(), &ctlError) ||
         ctlError.find("Cannot find CTL module \"NoSuchModule\"") == std::string::npos)
       return fail(("ctl import error message: " + ctlError).c_str());
+    const fs::path badDefaultPath = ctlDir / "BadDefault.ctl";
+    {
+      std::ofstream badDefault(badDefaultPath, std::ios::binary);
+      badDefault << "void main(varying float rIn, varying float gIn, varying float bIn,\n"
+                    "  output varying float rOut, output varying float gOut, output varying float bOut,\n"
+                    "  float gain = sqrt(-1.0)) { rOut = rIn * gain; gOut = gIn; bOut = bIn; }\n";
+      if (!badDefault.good()) return fail("ctl invalid default test write");
+    }
+    if (CtlProcessor::create(badDefaultPath.string(), &ctlError) ||
+        ctlError != "CTL parameter gain has an invalid default value")
+      return fail(("ctl non-finite default diagnostic: " + ctlError).c_str());
+    fs::remove(badDefaultPath);
     fs::remove(badSyntaxPath);
     fs::remove(badImportPath);
 
@@ -3467,6 +3486,7 @@ static int runSelfTestsImpl() {
   // persistence.
   {
     const fs::path artDir = fs::temp_directory_path() / "rawnode-selftest-art-ctl";
+    constexpr const char *artPresetId = "art:preset";
     fs::create_directories(artDir);
     const fs::path artLibPath = artDir / "_artlib.ctl";
     const fs::path artScriptPath = artDir / "ArtCompat.ctl";
@@ -3579,7 +3599,7 @@ static int runSelfTestsImpl() {
           ok = ok && param.id == toneGroup && param.label == "Tone";
           continue;
         }
-        if (param.id == "__rawnode_art_preset") {
+        if (param.id == artPresetId) {
           ok = ok && param.label == "Preset" && param.type == ParameterType::Choice && !param.persistValue &&
                param.choices == std::vector<std::string>({"(None)", "Boost", "Disabled", "Gain only", "Empty"}) &&
                param.choiceValues == std::vector<int>({0, 1, 2, 3, 4}) && std::get<int>(param.value) == 0;
@@ -3612,7 +3632,7 @@ static int runSelfTestsImpl() {
       // and a group appears where its first member does, as in ART's panel.
       std::vector<std::string> order;
       for (const ProcessorParameter &param : artMeta.nodes[1].processor->parameters()) order.push_back(param.id);
-      if (order != std::vector<std::string>({"__rawnode_art_preset", "enabled", toneGroup, "gain", "mode", "bias", "steps"}))
+      if (order != std::vector<std::string>({artPresetId, "enabled", toneGroup, "gain", "mode", "bias", "steps"}))
         return fail("ART @ART-param control order");
     }
     Image artMetaOut;
@@ -3668,14 +3688,14 @@ static int runSelfTestsImpl() {
     };
     const auto shownPreset = [&](Processor &processor) {
       for (const ProcessorParameter &param : processor.parameters())
-        if (param.id == "__rawnode_art_preset") return std::get<int>(param.value);
+        if (param.id == artPresetId) return std::get<int>(param.value);
       return -1;
     };
     if (shownPreset(artPresets) != 0) return fail("ART preset selector before any choice");
 
     // Partial map: parameters the preset does not name keep their values,
     // including a non-default edit.
-    if (!artPresets.setParameterValue("bias", 1.0) || !artPresets.setParameterValue("__rawnode_art_preset", 1))
+    if (!artPresets.setParameterValue("bias", 1.0) || !artPresets.setParameterValue(artPresetId, 1))
       return fail("ART preset apply");
     if (presetValue("gain") != ParameterValue(2.0) || presetValue("mode") != ParameterValue(0) ||
         presetValue("steps") != ParameterValue(8) || presetValue("bias") != ParameterValue(1.0) ||
@@ -3696,9 +3716,9 @@ static int runSelfTestsImpl() {
 
     // Overlapping presets: gainOnly's map is a subset of boost's values, yet
     // the selector shows whichever was explicitly chosen.
-    if (!artPresets.setParameterValue("__rawnode_art_preset", 3) || shownPreset(artPresets) != 3)
+    if (!artPresets.setParameterValue(artPresetId, 3) || shownPreset(artPresets) != 3)
       return fail("ART overlapping preset shows gainOnly");
-    if (!artPresets.setParameterValue("__rawnode_art_preset", 1) || shownPreset(artPresets) != 1)
+    if (!artPresets.setParameterValue(artPresetId, 1) || shownPreset(artPresets) != 1)
       return fail("ART overlapping preset shows boost");
     // Editing a parameter the chosen preset controls shows "(None)".
     if (!artPresets.setParameterValue("steps", 7) || shownPreset(artPresets) != 0)
@@ -3706,19 +3726,19 @@ static int runSelfTestsImpl() {
     if (!artPresets.setParameterValue("steps", 8))
       return fail("ART preset controlled edit restore");
     // An empty preset changes nothing and is never shown as selected.
-    if (!artPresets.setParameterValue("__rawnode_art_preset", 4) || shownPreset(artPresets) != 0 ||
+    if (!artPresets.setParameterValue(artPresetId, 4) || shownPreset(artPresets) != 0 ||
         presetValue("gain") != ParameterValue(2.0) || presetValue("steps") != ParameterValue(8))
       return fail("ART empty preset");
     // Resetting the transient selector is a no-op: no parameter changes.
-    if (artPresets.resetParameter("__rawnode_art_preset") || presetValue("gain") != ParameterValue(2.0) ||
+    if (artPresets.resetParameter(artPresetId) || presetValue("gain") != ParameterValue(2.0) ||
         presetValue("steps") != ParameterValue(8) || presetValue("mode") != ParameterValue(0))
       return fail("ART preset selector reset must not reset parameters");
 
     {
-      if (!artPresets.setParameterValue("__rawnode_art_preset", 1)) return fail("ART preset reapply");
+      if (!artPresets.setParameterValue(artPresetId, 1)) return fail("ART preset reapply");
       const PersistChain presetSaved = captureChain(artMeta);
       const auto &presetJson = presetSaved.nodes[0].paramsJson;
-      if (presetJson.count("__rawnode_art_preset") != 0)
+      if (presetJson.count(artPresetId) != 0)
         return fail("ART preset selector must not be saved in Sidecar V2");
       if (presetJson.at("gain") != "2" || presetJson.at("mode") != "0" || presetJson.at("steps") != "8")
         return fail("ART preset Sidecar V2 capture");
@@ -3783,7 +3803,7 @@ static int runSelfTestsImpl() {
     if (adjusterValue("gain", true) != ParameterValue(0.7) ||
         adjusterValue("gain", false) != ParameterValue(0.7))
       return fail("ART adjuster default precision");
-    if (!adjuster.setParameterValue("__rawnode_art_preset", 1) ||
+    if (!adjuster.setParameterValue(artPresetId, 1) ||
         adjusterValue("gain", false) != ParameterValue(4.0) ||
         adjusterValue("mix", false) != ParameterValue(0.3) ||
         adjusterValue("count", false) != ParameterValue(10))
@@ -3845,6 +3865,49 @@ static int runSelfTestsImpl() {
     fs::remove(artAdjusterPath);
     fs::remove(artMetaPath);
 
+    {
+      const fs::path choicesPath = artDir / "SparseChoices.ctl";
+      {
+        std::ofstream script(choicesPath, std::ios::binary);
+        script << "// @ART-param: [\"mode\", \"Mode\", [[\"First\", 3], [\"Second\", 7], [\"Alias\", 7]]]\n"
+                  "// @ART-param: [\"look\", \"Look\", [[\"First\", 11], [\"Second\", 19]], 17]\n"
+                  "// @ART-param: [\"count\", \"Count\", -2147483648, 2147483647, 2147483647]\n"
+                  "// @ART-preset: [\"test\", \"Test\", {\"mode\": 99, \"look\": 19e0, \"count\": -2147483648.0}]\n"
+                  "void ART_main(varying float r, varying float g, varying float b,\n"
+                  "  output varying float ro, output varying float go, output varying float bo,\n"
+                  "  int mode, int look, int count) {\n"
+                  "  ro = mode; go = look;\n"
+                  "  if (count == INT_MAX) bo = 1.0;\n"
+                  "  else if (count == INT_MIN) bo = -1.0;\n"
+                  "  else bo = 0.0;\n"
+                  "}\n";
+        if (!script.good()) return fail("ART sparse choices test write");
+      }
+
+      App choices;
+      if (!addCtlNode(choices, choicesPath.string()))
+        return fail(("ART sparse choices and signed bounds load: " + choices.getStatus()).c_str());
+      Processor &processor = *choices.nodes[1].processor;
+      const Image pixel{{0.0f, 0.0f, 0.0f, 0.5f}, 1, 1};
+      const auto renders = [&](float red, float green, float blue) {
+        Image out;
+        return renderChain(choices, pixel, out, {}).ok &&
+               out.px == std::vector<float>{red, green, blue, 0.5f};
+      };
+      if (!renders(3.0f, 11.0f, 1.0f) ||
+          !testGraphPersistenceRoundTrip({choices.nodes, choices.primarySource, choices.documentOutput}))
+        return fail("ART sparse choice defaults render and persist their first mapped values");
+      if (!processor.setParameterValue("mode", 7) || processor.setParameterValue("mode", 0) ||
+          !renders(7.0f, 11.0f, 1.0f))
+        return fail("ART sparse choice setter accepts mapped values only");
+      if (!processor.setParameterValue(artPresetId, 1) || !renders(3.0f, 19.0f, -1.0f) ||
+          !testGraphPersistenceRoundTrip({choices.nodes, choices.primarySource, choices.documentOutput}))
+        return fail("ART preset renders and persists mapped choices and INT_MIN");
+      if (!processor.resetParameter("look") || !processor.resetParameter("count") || !renders(3.0f, 11.0f, 1.0f))
+        return fail("ART choice and integer resets restore render defaults");
+      fs::remove(choicesPath);
+    }
+
     // Entry-point selection and ART contract errors.
     const auto artLoadError = [&](const char *name, const std::string &source) {
       const fs::path path = artDir / name;
@@ -3903,6 +3966,10 @@ static int runSelfTestsImpl() {
                                               "void ART_main(" + artRgb + ", float k) { ro = r * k; go = g; bo = b; }\n"),
                   "invalid @ART-param definition for k"))
       return fail("ART malformed @ART-param error");
+    if (!contains(artLoadError("EmptyChoice.ctl", "// @ART-param: [\"mode\", \"Mode\", []]\n"
+                                                  "void ART_main(" + artRgb + ", int mode) { ro = mode; go = g; bo = b; }\n"),
+                  "invalid @ART-param definition for mode"))
+      return fail("ART choice requires at least one option");
     if (!contains(artLoadError("UnknownPreset.ctl",
                                             "// @ART-param: [\"k\", \"K\", 0.0, 2.0, 1.0]\n"
                                             "// @ART-preset: [\"bad\", \"Bad\", {\"missing\": 1.0}]\n"

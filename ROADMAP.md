@@ -37,9 +37,10 @@ The current codebase is a clean base for feature development. New work should re
 4. [Configurable commands and input bindings](#configurable-commands-and-input-bindings) (implemented).
 5. [Multi-photo grade/preset application](#multi-photo-grade-and-preset-application)
    using Filmstrip selection and existing grade persistence (implemented).
-6. [Completion of the practical Step 8 masking core](#masks-and-local-adjustments).
-7. [Performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint).
-8. [Step 9 whole-codebase audit](#step-9--comprehensive-readability-simplicity-and-architecture-audit-planned).
+6. [CTL completion](#ctl-completion) before starting [DCTL](#dctl-compatibility).
+7. [Resume practical Step 8 masking](#masks-and-local-adjustments).
+8. [Performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint).
+9. [Step 9 whole-codebase audit](#step-9--comprehensive-readability-simplicity-and-architecture-audit-planned).
 
 ### Hard dependencies
 
@@ -47,8 +48,8 @@ Default preset selection and configurable command bindings require
 the Settings UI. The Preset Panel depends on the preset root stored in Settings and
 existing preset operations. CTL discovery depends on the stored CTL scripts
 directory. Multi-photo application builds on the merged Filmstrip selection
-and grade persistence. Step 8 masking is independent of Settings, presets and
-shortcuts and may proceed earlier or in parallel.
+and grade persistence. Further Step 8 masking is temporarily paused while CTL
+completion takes priority.
 
 The agreed Step 8 exit gate is Step 9's mandatory feature entry condition.
 After the gate, run the bounded performance checkpoint immediately before the
@@ -192,6 +193,22 @@ available in Settings for correction.
 to the selected photographs. The Preset Panel can apply its selected preset
 to the same destinations. Both use complete replacement and existing grade
 persistence. See the [workflow and Undo limits](docs/FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs).
+
+## CTL completion
+
+Begin with scalar correctness and graph persistence. The milestone also covers
+the remaining verified correctness fixes, focused CTL implementation
+simplifications, preview cancellation, diagnostics, shared Inspector
+improvements, ART hue/saturation, module discovery, and practical standard CTL
+interoperability.
+
+ART curve parameters, spatial guides, pipettes and LUT baking are deferred to
+separate milestones. DCTL development can begin once the revised CTL scope is
+complete. Keep RawNode BSD-licensed with explicit colour management. Exclude
+GPL-derived ART and BaseGrade implementation code.
+
+Deliver focused draft PRs with proportionate tests and independent Claude
+review. Merge requires owner approval.
 
 ## DCTL compatibility
 

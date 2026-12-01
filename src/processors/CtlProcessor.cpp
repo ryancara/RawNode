@@ -349,7 +349,9 @@ std::map<std::string, ArtParamDefinition> readArtParamDefinitions(const std::str
 
 bool jsonInteger(const JsonValue &value, int &out) {
   if (value.kind != JsonValue::Kind::Number || !std::isfinite(value.number) ||
-      std::fabs(value.number) > (double)std::numeric_limits<int>::max() || value.number != std::trunc(value.number))
+      value.number < std::numeric_limits<int>::min() ||
+      value.number > std::numeric_limits<int>::max() ||
+      value.number != std::trunc(value.number))
     return false;
   out = (int)value.number;
   return true;
@@ -478,6 +480,7 @@ ArtPresentation artPresentation(const ArtParamDefinition &def, ParameterType bas
     case ParameterType::Integer:
       if (items.size() < 3 || items.size() > 7) throw bad();
       if (items[2].kind == JsonValue::Kind::Array) {
+        if (items[2].items.empty()) throw bad();
         out.type = ParameterType::Choice;
         bool strings = true;
         for (const JsonValue &choice : items[2].items) {
@@ -589,7 +592,8 @@ std::vector<ArtPresetDefinition> readArtPresetDefinitions(const std::string &pat
   return presets;
 }
 
-constexpr const char *kArtPresetParameterId = "__rawnode_art_preset";
+// CTL argument names cannot contain ':'. This control is transient.
+constexpr const char *kArtPresetParameterId = "art:preset";
 
 }  // namespace
 
@@ -691,7 +695,8 @@ struct CtlProcessor::Impl {
     return shaped == -0.0 ? 0.0 : shaped;
   }
 
-  static bool normaliseValue(const ParameterBinding &binding, const ParameterValue &value, ParameterValue &out) {
+  static bool normaliseValue(const ParameterBinding &binding, const ParameterValue &value, ParameterValue &out,
+                             bool fallbackToFirstChoice = false) {
     switch (binding.type) {
       case ParameterType::Double: {
         const double *input = std::get_if<double>(&value);
@@ -735,8 +740,15 @@ struct CtlProcessor::Impl {
       }
       case ParameterType::Choice: {
         const int *v = std::get_if<int>(&value);
-        if (!v) return false;
-        out = *v;
+        if (!v || binding.choiceValues.empty()) return false;
+        const auto &choices = binding.choiceValues;
+        if (std::find(choices.begin(), choices.end(), *v) != choices.end()) {
+          out = *v;
+        } else if (fallbackToFirstChoice) {
+          out = choices.front();
+        } else {
+          return false;
+        }
         return true;
       }
       case ParameterType::Boolean: {
@@ -926,7 +938,9 @@ struct CtlProcessor::Impl {
         if (def != metadata.end()) metadata.erase(def);
 
         ParameterValue normalisedDefault;
-        if (!normaliseValue(binding, binding.defaultValue, normalisedDefault))
+        // ART's picker selects the first option for an unmapped script default.
+        if (!normaliseValue(binding, binding.defaultValue, normalisedDefault,
+                            /*fallbackToFirstChoice=*/true))
           throw ContractError("ART CTL parameter " + name + " has an invalid default value");
         binding.defaultValue = std::move(normalisedDefault);
 
@@ -960,7 +974,7 @@ struct CtlProcessor::Impl {
 
       // ART presets are partial parameter maps. Selecting one changes only the
       // parameters it names; the selector itself is presentation state, not
-      // edit state, so Sidecar V2 persists the resulting parameter values.
+      // edit state, so graph capture persists only the resulting parameter values.
       for (const ArtPresetDefinition &definition : readArtPresetDefinitions(path)) {
         ArtPreset preset;
         preset.key = definition.key;
@@ -973,7 +987,8 @@ struct CtlProcessor::Impl {
           const ParameterValue raw =
               artPresetValue(member.second, exposedParameters[(size_t)index].type, where, member.first);
           ParameterValue value;
-          if (!normaliseValue(exposedParameters[(size_t)index], raw, value))
+          if (!normaliseValue(exposedParameters[(size_t)index], raw, value,
+                              /*fallbackToFirstChoice=*/true))
             throw ContractError(where + "invalid value for ART preset parameter " + member.first);
           auto existing = std::find_if(preset.values.begin(), preset.values.end(),
                                        [&](const auto &entry) { return entry.first == (size_t)index; });
@@ -1022,7 +1037,8 @@ struct CtlProcessor::Impl {
         binding.label = name;
         binding.arg = arg;
         binding.type = type;
-        binding.defaultValue = readValue(arg, type);
+        if (!normaliseValue(binding, readValue(arg, type), binding.defaultValue))
+          throw ContractError("CTL parameter " + name + " has an invalid default value");
         parameterValues.push_back(binding.defaultValue);
         exposedParameters.push_back(std::move(binding));
       }
@@ -1147,7 +1163,7 @@ bool CtlProcessor::setParameterValue(const std::string &id, const ParameterValue
   (void)notify;
   if (!impl_) return false;
 
-  if (id == kArtPresetParameterId) {
+  if (id == kArtPresetParameterId && !impl_->artPresets.empty()) {
     const int *selection = std::get_if<int>(&value);
     if (!selection || *selection < 0 || *selection > (int)impl_->artPresets.size()) return false;
     std::lock_guard<std::mutex> lock(impl_->parameterMutex);
@@ -1172,10 +1188,6 @@ bool CtlProcessor::setParameterValue(const std::string &id, const ParameterValue
 bool CtlProcessor::resetParameter(const std::string &id, bool notify) {
   (void)notify;
   if (!impl_) return false;
-
-  // The preset selector is transient presentation state; resetting it must
-  // not touch the node's parameters (ART's preset menu has no reset).
-  if (id == kArtPresetParameterId) return false;
 
   const int index = impl_->findParameter(id);
   if (index < 0) return false;
