@@ -12,6 +12,21 @@ PersistGradeColor captureGradeColor(const App &app);
 // Clipboard/preset grade replacement: prepare all nodes and colour/source
 // changes before committing. Failure leaves the current document intact.
 bool applyGrade(App &app, const PersistGrade &grade);
+// Compare the named sidecar locations, resolving alternate folder spellings.
+// Separately named image links have separate grades.
+bool usesOpenPhotoGrade(const App &app, const std::string &path);
+struct GradeApplicationResult {
+  std::size_t saved = 0;
+  std::vector<std::string> failures;
+  std::vector<std::string> warnings;
+  std::string error;
+};
+// Accepts a complete grade validated by the clipboard or preset reader.
+// Replace grades on the captured paths in order. Complete live UI edits only
+// before replacing the open grade. Count saves independently of Undo recording.
+GradeApplicationResult applyGradeToPhotographs(App &app, const PersistGrade &grade,
+                                               const std::vector<std::string> &paths,
+                                               void (*finishOpenEdits)(App &));
 // Complete capture also supports editable Source-only grades. Owns execution
 // exclusion while synchronising/reading processor parameters; excludes photo metadata.
 bool captureGrade(App &app, PersistGrade &grade);

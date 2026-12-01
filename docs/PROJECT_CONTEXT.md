@@ -360,9 +360,9 @@ boundary. A display conversion change should not require rerunning expensive
 image processors when the processed image is still valid.
 
 The macOS SDR fix declares the native window as sRGB at startup. Independent
-review is complete, and the owner reports that photographs now display
-correctly on macOS. Display transitions, live profile changes and window
-lifecycle checks remain pending. [PR #138](https://github.com/ryancara/RawNode/pull/138) ·
+review is complete. The owner reports successful native macOS validation of
+photograph display, display transitions, live profile changes and window
+lifecycle. [PR #138](https://github.com/ryancara/RawNode/pull/138) ·
 [Presentation contract](ARCHITECTURE.md#colour-semantics)
 
 Masks are not image alpha. Global alpha association remains deliberately
@@ -424,8 +424,9 @@ reference.
 
 Unreadable, invalid, unsupported or incompatible sidecars open as protected
 source views when decoding succeeds. Those views have a persistent warning and
-disable editing, paste and preset application. Ordinary save failures retain
-unsaved edits through the existing retry/discard/cancel interaction. Users can
+disable live editing, including paste and preset application to that photo.
+Ordinary save failures retain unsaved edits through the existing
+retry/discard/cancel interaction. Users can
 manually apply another preset to an editable photo after opening it.
 
 [D060](DECISIONS.md#d060--sequential-photograph-export) still governs export of
@@ -921,8 +922,8 @@ boundaries. Each held binding gives one key per scalar and includes Up, Down and
 vertical scrolling in idle Preview, with one Undo step per changed hold. See
 the [command bindings design](COMMAND_BINDINGS_DESIGN.md).
 
-Multi-photo grade/preset application remains a separate workflow in the
-[suggested implementation order](../ROADMAP.md#suggested-implementation-order).
+The Filmstrip and Preset Panel support [multi-photo full-grade replacement](FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs)
+using the existing selection, live Replace and atomic sidecar updates.
 
 Step 8 masking can proceed alongside those workflows. Its agreed exit gate is
 the mandatory feature condition for Step 9, with the performance checkpoint
@@ -1054,8 +1055,8 @@ behaviour and photo/global settings ownership in "Persistence direction" above.
 Editor opening establishes a grade; unopened metadata-only photos remain valid.
 No live dirty/presence tracking is required for lifecycle saves (D050).
 Step 7 completed the preset/clipboard transition and workspace-persistence
-cleanup. Configurable command bindings are implemented. Multi-photo grade
-application remains a separate workflow milestone.
+cleanup. Configurable command bindings and multi-photo grade replacement are
+implemented.
 
 **Accepted sidecar/layout direction (D048):** each editable source photograph
 uses one sidecar for the authoritative graph and optional compact X/Y positions

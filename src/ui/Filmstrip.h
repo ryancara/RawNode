@@ -25,6 +25,11 @@ void pumpFilmstripThumbs(App &app);
 // Trash refresh retains surviving decoded thumbnails; obsolete jobs are still cancelled.
 void refreshFilmstrip(App &app, bool preserveThumbnails = false);
 bool filmstripEntryVisible(const App &app, const FilmstripEntry &entry);
+struct FilmstripSelection {
+  std::vector<std::string> paths;
+  std::size_t hidden = 0;
+};
+FilmstripSelection captureFilmstripSelection(const App &app);
 // Selection only: callers open plain-click targets before committing selection.
 void selectFilmstripEntry(App &app, int index, bool toggle = false, bool range = false);
 void selectAllVisibleFilmstripEntries(App &app);

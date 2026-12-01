@@ -2,6 +2,7 @@
 
 #include "AppState.h"
 #include "NodeGraph.h"
+#include "persist/DocumentActions.h"
 #include "ui/Filmstrip.h"
 
 #include <algorithm>
@@ -28,21 +29,6 @@ bool sameFile(const std::string &left, const std::string &right) {
 std::string nameKey(std::string name) {
   for (char &ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
   return name;
-}
-
-bool usesLiveGrade(const App &app, const std::string &path) {
-  if (app.path.empty()) return false;
-  if (path == app.path) return true;
-  // The document and Filmstrip use named entries. Resolving the grade path
-  // handles alternate folder spellings and keeps separate image links distinct.
-  std::error_code error;
-  const auto openGradePath = fs::u8path(inputSidecarPath(app.path));
-  const auto gradePath = fs::u8path(inputSidecarPath(path));
-  // Sidecar loading rejects symbolic links. Keep a linked grade separate so
-  // it reaches the ordinary protection check.
-  if (fs::is_symlink(openGradePath, error) || fs::is_symlink(gradePath, error)) return false;
-  const auto openGrade = fs::weakly_canonical(openGradePath, error);
-  return !error && openGrade == fs::weakly_canonical(gradePath, error) && !error;
 }
 
 std::vector<std::string> sourcePaths(const App &app) {
@@ -106,16 +92,6 @@ void publishPhoto(App &app, const ExportPhotoResult &result) noexcept {
 
 } // namespace
 
-ExportSelection selectedPhotographsForExport(const App &app) {
-  ExportSelection selection;
-  for (const auto &entry : app.filmstrip) {
-    if (!app.filmstripSelection.count(entry.path)) continue;
-    selection.paths.push_back(entry.path);
-    if (!filmstripEntryVisible(app, entry)) ++selection.hidden;
-  }
-  return selection;
-}
-
 bool canExportCurrent(const App &app) {
   return !app.path.empty() && !app.full.px.empty() && !app.isPhotoProtected();
 }
@@ -136,7 +112,7 @@ struct ExportSession::State {
       : app(app), existing(existing), quality(app.jpegQuality), sources(sourcePaths(app)) {
     if (destination.empty() || app.renderer.exportInProgress()) return;
     if (scope == ExportScope::Selected)
-      targets = batchTargets(selectedPhotographsForExport(app).paths, destination, app.exportFormat == 1 ? ".jpg" : ".png");
+      targets = batchTargets(captureFilmstripSelection(app).paths, destination, app.exportFormat == 1 ? ".jpg" : ".png");
     else if (canExportCurrent(app))
       targets.push_back({app.path, destination});
     if (targets.empty()) return;
@@ -151,7 +127,7 @@ struct ExportSession::State {
   }
 
   PhotoForExport prepare(const std::string &path, std::vector<std::string> &warnings) {
-    if (usesLiveGrade(app, path)) {
+    if (usesOpenPhotoGrade(app, path)) {
       if (app.isPhotoProtected())
         throw std::runtime_error(app.persistenceWarning.empty() ? "The current grade is protected" : app.persistenceWarning);
       return livePhoto(app);

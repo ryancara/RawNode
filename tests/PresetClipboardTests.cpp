@@ -8,6 +8,7 @@
 #include "GraphDepthFixtures.h"
 #include "RenderRuntimeTestAccess.h"
 #include "persist/DocumentActionsPriv.h"
+#include "ui/Filmstrip.h"
 #include "ui/UiContext.h"
 #include "imgui.h"
 
@@ -685,6 +686,291 @@ bool fragmentSlotsAndExternalLinks() {
   CHECK(!pasteFragment(app, fragment) && app.nodes.size() == sizes);
   return true;
 }
+
+bool pasteGradeToFilmstripSelection() {
+  Files files;
+  files.dir = fs::canonical(files.dir);
+  Clipboard clipboard;
+  const auto open = files.path("a-open.png");
+  const auto hidden = files.path("b-hidden.png");
+  const auto fresh = files.path("c-fresh.nef");
+  const auto unselected = files.path("d-unselected.png");
+  const Image pixels{{0.25f, 0.5f, 0.75f, 1.0f}, 1, 1};
+  CHECK(writeImage(pixels, open) && writeImage(pixels, hidden));
+  write(fresh, "not decodable as a photograph");
+  write(unselected, "unselected photograph");
+  const auto previousGrade = file(source + ',' + processor("old", "camera", "-1"), "old");
+  const std::string rejected = R"({"format":"rawnode","version":1,"metadata": { "mark" : "reject" }})";
+  write(inputSidecarPath(open), previousGrade);
+  write(inputSidecarPath(hidden), rejected);
+  write(inputSidecarPath(unselected), previousGrade);
+
+  const std::string radial = R"({"id":"radial","kind":"native-radial-mask","backend":"native","identifier":"rawnode.native.radial-mask","enabled":true,"params":{"radiusX":0.25},"inputs":{"reference":{"node":"camera","port":"image"}}})";
+  const std::string masked = R"({"id":"masked","kind":"image-processor","backend":"native","identifier":"rawnode.native.exposure","enabled":true,"strength":0.375,"params":{"exposure":2.5},"inputs":{"image":{"node":"camera","port":"image"},"mask":{"node":"radial","port":"mask"}}})";
+  const std::string unavailable = R"({"id":"branch","kind":"image-processor","backend":"future","identifier":"missing.branch","enabled":false,"params":{"kept":42},"inputs":{"image":{"node":"camera","port":"image"}}})";
+  App sourceApp;
+  CHECK(applyGrade(sourceApp, grade(file(source + ',' + radial + ',' + masked + ',' + unavailable, "masked",
+                                       R"(,"positions":{"masked":{"x":13,"y":-17}})"))));
+  CHECK(copyGrade(sourceApp));
+
+  App app;
+  CHECK(openFolder(app, files.dir.u8string()));
+  // The editor path may spell the same sidecar differently from Filmstrip.
+  const auto openSpelling = files.path("./a-open.png");
+  CHECK(openPath(app, openSpelling) && app.path == openSpelling);
+  app.filmstripSelection = {fresh, hidden, open};
+  app.filmstripAnchor = hidden;
+  app.filmstripMarkFilter = PhotoMark::Pick;
+  const auto selected = app.filmstripSelection;
+  const auto snapshot = captureFilmstripSelection(app);
+  CHECK(snapshot.paths == (std::vector<std::string>{open, hidden, fresh}) && snapshot.hidden == 2);
+  const auto before = payload(app);
+  const auto openBytes = bytes(inputSidecarPath(open));
+  const auto historySize = app.history.size();
+  const auto preview = app.preview;
+  const auto demand = app.renderer.previewDemand();
+  app.parameterGesture = ui::ParameterGesture{0, app.path, NodeId{"old"}, "exposure", 1.25};
+  std::string confirmation;
+  int reports = 0;
+  const auto report = [&](const std::string &) { ++reports; };
+  CHECK(!pasteFullGradeToSelected(app, [&](const std::string &message) {
+    confirmation = message;
+    return false;
+  }, report));
+  CHECK(confirmation.find("3 selected, 2 hidden") != std::string::npos &&
+        confirmation.find("will be replaced") != std::string::npos && confirmation.find("Undo") != std::string::npos);
+  CHECK(reports == 0 && app.parameterGesture && app.history.size() == historySize &&
+        app.renderer.previewDemand() == demand);
+  CHECK(payload(app) == before);
+  CHECK(bytes(inputSidecarPath(open)) == openBytes && bytes(inputSidecarPath(hidden)) == rejected &&
+        !fs::exists(inputSidecarPath(fresh)));
+  CHECK(pasteFullGradeToSelected(app, [](const auto &) { return true; }, report));
+  CHECK(reports == 0 && app.getStatus() == "3 saved, 0 failed." && !app.parameterGesture);
+  CHECK(app.path == openSpelling && app.filmstripSelection == selected && app.filmstripAnchor == hidden &&
+        app.filmstripMarkFilter == PhotoMark::Pick && app.currentPhotoMark == PhotoMark::Pick);
+  CHECK(app.preview == preview && app.renderer.previewDemand() > demand && app.history.size() == historySize + 2);
+  CHECK(app.documentOutput == image("masked") && hasPosition(app, "masked", 13, -17));
+  CHECK(findNode(app, NodeId{"masked"})->strength == 0.375 && findNode(app, NodeId{"branch"})->isMissingProcessor());
+
+  std::string error;
+  for (const auto &path : snapshot.paths) {
+    PersistFile saved;
+    CHECK(readGraphSidecar(inputSidecarPath(path), saved, error) == SidecarReadStatus::Loaded && saved.grade);
+    CHECK(saved.metadataJson == (path == fresh ? std::nullopt : std::optional<std::string>(
+        path == open ? R"({ "mark" : "pick" })" : R"({ "mark" : "reject" })")));
+    const auto &stored = *saved.grade;
+    CHECK(stored.graph.nodes.size() == 4 && stored.graph.documentOutput == image("masked"));
+    CHECK(record(stored, "masked").inputs.at(ports::mask) == (OutputRef{NodeId{"radial"}, ports::mask}));
+    CHECK(record(stored, "radial").inputs.at(ports::reference) == image("camera"));
+    CHECK(record(stored, "masked").enabled && record(stored, "masked").strength == 0.375 &&
+          record(stored, "masked").paramsJson.at("exposure") == "2.5");
+    CHECK(!record(stored, "branch").enabled && record(stored, "branch").identifier == "missing.branch" &&
+          record(stored, "branch").paramsJson.at("kept") == "42" &&
+          record(stored, "branch").inputs.at(ports::image) == image("camera"));
+    CHECK(stored.positions.at("masked").y == -17 && stored.color.rawColorSpace == "rec2020" &&
+          stored.color.rawGamma == "linear" && stored.color.outputColorSpace == "display-p3" &&
+          stored.color.outputGamma == "srgb");
+  }
+  const auto hiddenGrade = bytes(inputSidecarPath(hidden)), freshGrade = bytes(inputSidecarPath(fresh));
+  CHECK(bytes(inputSidecarPath(unselected)) == previousGrade);
+  CHECK(app.history.undo(app) && app.documentOutput == image("old") &&
+        std::get<double>(findNode(app, NodeId{"old"})->processor->parameters().front().value) == 1.25);
+  CHECK(bytes(inputSidecarPath(hidden)) == hiddenGrade && bytes(inputSidecarPath(fresh)) == freshGrade);
+  CHECK(app.history.redo(app) && app.documentOutput == image("masked"));
+  CHECK(openPath(app, hidden) && app.documentOutput == image("masked") && app.currentPhotoMark == PhotoMark::Reject);
+  CHECK(openPath(app, open) && app.documentOutput == image("masked") && !app.history.canUndo());
+  return true;
+}
+
+bool applyPresetWithPartialSuccess() {
+  Files files;
+  files.dir = fs::canonical(files.dir);
+  Clipboard clipboard;
+  const auto open = files.path("a-open.png");
+  const auto malformed = files.path("b-malformed.nef");
+  const auto unsupported = files.path("c-unsupported.nef");
+  const auto legacy = files.path("d-legacy.nef");
+  const auto removed = files.path("e-removed.nef");
+  const auto blocked = files.path("f-blocked.nef");
+  const auto valid = files.path("g-valid.nef");
+  const auto preset = files.path("source-only.rawnode.json");
+  const auto old = file(source + ',' + processor("old", "camera"), "old");
+  const std::string unsupportedBytes = R"({"format":"rawnode","version":99})";
+  CHECK(writeImage(Image{{0.25f, 0.5f, 0.75f, 1.0f}, 1, 1}, open));
+  for (const auto &path : {malformed, unsupported, legacy, removed, blocked, valid}) write(path, "invalid RAW");
+  write(inputSidecarPath(open), old);
+  write(inputSidecarPath(malformed), "malformed sidecar");
+  write(inputSidecarPath(unsupported), unsupportedBytes);
+  write(legacyInputSidecarPath(legacy), "legacy sidecar");
+  CHECK(fs::create_directory(fs::u8path(inputSidecarPath(blocked))));
+  write(inputSidecarPath(valid), old);
+  write(preset, file(source));
+
+  App app;
+  CHECK(openFolder(app, files.dir.u8string()) && app.path == open);
+  app.filmstripSelection = {valid, blocked, removed, legacy, unsupported, malformed};
+  app.filmstripAnchor = legacy;
+  const auto preview = app.preview;
+  const auto historySize = app.history.size();
+  std::string details;
+  const auto report = [&](const std::string &message) { details = message; };
+  int confirmations = 0;
+  const auto confirm = [&](const std::string &) { ++confirmations; return true; };
+  CHECK(selectNode(app, NodeId{"old"}) && copySelectedNode(app));
+  CHECK(!pasteFullGradeToSelected(app, confirm, report) && confirmations == 0);
+  CHECK(!applyPresetToSelected(app, inputSidecarPath(unsupported), confirm, report) &&
+        confirmations == 0 && details.empty());
+  CHECK(copyGrade(app));
+  {
+    auto exportLease = app.renderer.acquireExport();
+    CHECK(app.renderer.exportInProgress() && !canApplyGradeToSelected(app));
+    CHECK(!pasteFullGradeToSelected(app, confirm, report) && !applyPresetToSelected(app, preset, confirm, report));
+    CHECK(confirmations == 0 && details.empty());
+    CHECK(bytes(inputSidecarPath(valid)) == old);
+  }
+  const auto demand = app.renderer.previewDemand();
+  size_t mutations = 0;
+  RenderRuntimeTestAccess::observe(app.renderer, &mutations, [](void *context, auto event) noexcept {
+    if (event == RenderRuntimeTestAccess::Event::MutationCompleted) ++*static_cast<size_t *>(context);
+  });
+  const bool allSaved = applyPresetToSelected(app, preset, [&](const std::string &) {
+    ++confirmations;
+    // The already loaded preset and captured paths survive changes during
+    // confirmation. A vanished photograph still gets a failure.
+    app.filmstripSelection = {open};
+    return fs::remove(fs::u8path(preset)) && fs::remove(fs::u8path(removed));
+  }, report);
+  RenderRuntimeTestAccess::observe(app.renderer, nullptr, nullptr);
+  CHECK(!allSaved && confirmations == 1 && details.find("1 saved, 5 failed.\n") == 0 &&
+        details.find("\n\n") == std::string::npos);
+  CHECK(details.find(malformed + ": " + inputSidecarPath(malformed)) == std::string::npos);
+  size_t nextFailure = 0;
+  for (const auto &path : {malformed, unsupported, legacy, removed, blocked}) {
+    const auto found = details.find(path, nextFailure);
+    CHECK(found != std::string::npos);
+    nextFailure = found + path.size();
+  }
+  CHECK(app.path == open && app.preview == preview && app.renderer.previewDemand() == demand && mutations == 0 &&
+        app.documentOutput == image("old") && app.history.size() == historySize && app.selectedNodeId() == NodeId{"old"});
+  CHECK(app.filmstripSelection == (std::unordered_set<std::string>{open}) &&
+        app.filmstripAnchor == legacy && bytes(inputSidecarPath(open)) == old);
+  CHECK(bytes(inputSidecarPath(malformed)) == "malformed sidecar" &&
+        bytes(inputSidecarPath(unsupported)) == unsupportedBytes && bytes(legacyInputSidecarPath(legacy)) == "legacy sidecar");
+  CHECK(!fs::exists(inputSidecarPath(legacy)) && !fs::exists(inputSidecarPath(removed)) &&
+        fs::is_directory(inputSidecarPath(blocked)));
+  PersistFile saved;
+  std::string error;
+  CHECK(readGraphSidecar(inputSidecarPath(valid), saved, error) == SidecarReadStatus::Loaded &&
+        saved.grade && saved.grade->graph.nodes.size() == 1 && saved.grade->graph.documentOutput == image("camera"));
+  CHECK(saved.metadataJson == R"({ "mark" : "pick" })");
+  return true;
+}
+
+bool protectedOpenGradeInSelection() {
+  Files files;
+  files.dir = fs::canonical(files.dir);
+  Clipboard clipboard;
+  const auto open = files.path("a-open.png");
+  const auto unopened = files.path("b-unopened.nef");
+  const auto sidecar = inputSidecarPath(open);
+  CHECK(writeImage(Image{{0.25f, 0.5f, 0.75f, 1.0f}, 1, 1}, open));
+  write(unopened, "invalid RAW");
+  write(sidecar, "malformed grade");
+  App app;
+  CHECK(openFolder(app, files.dir.u8string()) && app.path == open && app.isPhotoProtected());
+  const auto warning = app.persistenceWarning;
+  const auto preview = app.preview;
+  const auto output = app.documentOutput;
+  const auto demand = app.renderer.previewDemand();
+  // Repair on disk leaves the live document protected until reopening.
+  const auto repaired = file(source + ',' + processor("repaired", "camera"), "repaired");
+  write(sidecar, repaired);
+  app.filmstripSelection = {open, unopened};
+  std::string error, details;
+  CHECK(encodeTransferPayload(grade(file(source)), clipboard.text, error));
+  CHECK(!pasteFullGradeToSelected(app, [](const auto &) { return true; },
+                                 [&](const auto &message) { details = message; }));
+  CHECK(details.find("1 saved, 1 failed.\n" + open + ": This photograph is read-only.") == 0);
+  CHECK(bytes(sidecar) == repaired && app.persistenceWarning == warning && app.isPhotoProtected());
+  CHECK(app.path == open && app.preview == preview && app.documentOutput == output &&
+        app.renderer.previewDemand() == demand && app.history.size() == 0);
+  PersistFile saved;
+  CHECK(readGraphSidecar(inputSidecarPath(unopened), saved, error) == SidecarReadStatus::Loaded &&
+        saved.grade && saved.grade->graph.documentOutput == image("camera"));
+  return true;
+}
+
+bool openGradeHistoryWarning() {
+  Files files;
+  files.dir = fs::canonical(files.dir);
+  Clipboard clipboard;
+  const auto open = files.path("a-open.png");
+  const auto unopened = files.path("b-unopened.nef");
+  CHECK(writeImage(Image{{0.25f, 0.5f, 0.75f, 1.0f}, 1, 1}, open));
+  write(unopened, "invalid RAW");
+  App app;
+  CHECK(openFolder(app, files.dir.u8string()) && app.path == open);
+  app.history = GradeHistory{GradeHistory::defaultUndoSteps, 2000};
+  CHECK(app.history.reset(app) && app.history.size() == 1);
+  app.filmstripSelection = {open, unopened};
+
+  // A valid opaque parameter exceeds the history cap but can be persisted.
+  auto incoming = grade(file(source + ',' + processor("replacement", "camera"), "replacement"));
+  const auto opaque = jsonStringValue(std::string(4096, 'x'));
+  incoming.graph.nodes.back().paramsJson["large"] = opaque;
+  std::string error, details;
+  CHECK(encodeTransferPayload(incoming, clipboard.text, error));
+  CHECK(pasteFullGradeToSelected(app, [](const auto &) { return true; },
+                                [&](const auto &message) { details = message; }));
+  CHECK(app.getStatus() == "2 saved, 0 failed." &&
+        details.find("2 saved, 0 failed.\n" + open + ": Undo history could not be recorded") == 0);
+  CHECK(app.history.hasUnrecordedEdit() && !app.history.canUndo() && !app.history.canRedo() &&
+        app.history.size() == 1 && app.history.cursor() == 0);
+  CHECK(app.persistenceWarning.empty() && app.documentOutput == image("replacement"));
+  for (const auto &path : {open, unopened}) {
+    PersistFile saved;
+    CHECK(readGraphSidecar(inputSidecarPath(path), saved, error) == SidecarReadStatus::Loaded &&
+          saved.grade && saved.grade->graph.documentOutput == image("replacement") &&
+          record(*saved.grade, "replacement").paramsJson.at("large") == opaque);
+  }
+  return true;
+}
+
+bool openGradeSaveFailure() {
+  Files files;
+  files.dir = fs::canonical(files.dir);
+  Clipboard clipboard;
+  const auto open = files.path("a-open.png");
+  const auto unopened = files.path("b-unopened.nef");
+  const auto sidecar = fs::u8path(inputSidecarPath(open));
+  CHECK(writeImage(Image{{0.25f, 0.5f, 0.75f, 1.0f}, 1, 1}, open));
+  write(unopened, "invalid RAW");
+  const auto old = file(source + ',' + processor("old", "camera"), "old");
+  write(sidecar.u8string(), old);
+  std::string error;
+  CHECK(encodeTransferPayload(grade(file(source)), clipboard.text, error));
+  App app;
+  CHECK(openFolder(app, files.dir.u8string()) && app.path == open);
+  app.filmstripSelection = {open, unopened};
+  // A directory appearing at the live sidecar path causes a real save failure
+  // even for privileged test runners. Restore the original for the retry.
+  const auto backup = files.dir / "original-sidecar.bak";
+  fs::rename(sidecar, backup);
+  CHECK(fs::create_directory(sidecar));
+  std::string details;
+  const bool allSaved = pasteFullGradeToSelected(app, [](const auto &) { return true; },
+                                               [&](const auto &message) { details = message; });
+  CHECK(!allSaved && details.find("1 saved, 1 failed.\nGrade changed in the editor but could not be saved. " +
+                                  sidecar.u8string() + ": Destination is not a regular file") == 0);
+  CHECK(fs::is_directory(sidecar) && bytes(backup.u8string()) == old);
+  CHECK(fs::remove(sidecar));
+  fs::rename(backup, sidecar);
+  CHECK(bytes(sidecar.u8string()) == old && !app.persistenceWarning.empty());
+  CHECK(app.documentOutput == image("camera") && app.history.undo(app) && app.documentOutput == image("old"));
+  CHECK(app.history.redo(app) && saveCurrentInputSidecar(app) && app.persistenceWarning.empty());
+  CHECK(openPath(app, open) && app.documentOutput == image("camera"));
+  return true;
+}
 } // namespace
 
 bool testPresetsAndClipboard() {
@@ -701,7 +987,12 @@ bool testPresetsAndClipboard() {
       std::make_pair("discovered preset uses existing Replace, Append and missing-file diagnostics", discoveredPresetThroughActions),
       std::make_pair("incoming off-spine consumer rejects without changing document state", rejectIncomingOffSpineConsumer),
       std::make_pair("independent fragment capture, fresh IDs, detached links and real clipboard refusal", fragmentsAndClipboard),
-      std::make_pair("internal Mask/Reference/Slot state and external-link diagnostics", fragmentSlotsAndExternalLinks)}) {
+      std::make_pair("internal Mask/Reference/Slot state and external-link diagnostics", fragmentSlotsAndExternalLinks),
+      std::make_pair("selected full grade preserves hidden selection, metadata, topology and live Undo", pasteGradeToFilmstripSelection),
+      std::make_pair("selected Source-only preset skips decoding and continues past protected or missing targets", applyPresetWithPartialSuccess),
+      std::make_pair("selected protected open photo stays read-only while other grades are saved", protectedOpenGradeInSelection),
+      std::make_pair("failed Undo recording warns while the live and unopened grades still save", openGradeHistoryWarning),
+      std::make_pair("open selected grade remains undoable when its sidecar save fails", openGradeSaveFailure)}) {
     if (!test.second()) { std::fprintf(stderr, "preset/clipboard group failed: %s\n", test.first); return false; }
     std::printf("ok  Step 7 presets/clipboard: %s\n", test.first);
   }

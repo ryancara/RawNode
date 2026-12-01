@@ -39,6 +39,16 @@ bool pasteFromClipboard(App &app);
 bool savePresetDialog(App &app, std::string path = {});
 // A supplied path skips only the native chooser, retaining the UI anchor policy.
 bool loadPresetDialog(App &app, bool append, std::string path = {});
+bool canApplyGradeToSelected(const App &app);
+using GradeSelectionConfirmation = std::function<bool(const std::string &)>;
+using GradeSelectionReport = std::function<void(const std::string &)>;
+bool confirmGradeSelection(const std::string &message);
+void reportGradeSelection(const std::string &message);
+bool pasteFullGradeToSelected(App &app, const GradeSelectionConfirmation &confirm = confirmGradeSelection,
+                              const GradeSelectionReport &report = reportGradeSelection);
+bool applyPresetToSelected(App &app, std::string path = {},
+                           const GradeSelectionConfirmation &confirm = confirmGradeSelection,
+                           const GradeSelectionReport &report = reportGradeSelection);
 
 namespace ui {
 inline const KeyboardBindings &effectiveKeyboardBindings(const App &app) {

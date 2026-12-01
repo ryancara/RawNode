@@ -8,6 +8,7 @@
 #include "persist/DocumentActionsPriv.h"
 #include "processors/NativeExposureProcessor.h"
 #include "ui/DockLayout.h"
+#include "ui/Filmstrip.h"
 #include "ui/GraphLayout.h"
 #include "ui/UiContext.h"
 
@@ -989,7 +990,7 @@ bool exportDialogScope() {
     CHECK(popup && popup->Active && app.exportDialog.open && !app.exportDialog.session);
     CHECK(app.exportDialog.scope == (protectedPhoto ? ExportScope::Selected : ExportScope::Current));
     CHECK(app.exportDialog.existing == ExistingExport::Skip && app.path == "current.png");
-    CHECK(app.filmstripSelection.count("selected.png") && selectedPhotographsForExport(app).hidden == 1);
+    CHECK(app.filmstripSelection.count("selected.png") && captureFilmstripSelection(app).hidden == 1);
   }
   return true;
 }
