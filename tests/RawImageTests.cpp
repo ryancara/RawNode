@@ -2,6 +2,7 @@
 #include "AppState.h"
 #include "ExportTestSession.h"
 #include "imgio/ImageIOPriv.h"
+#include "persist/DocumentActions.h"
 
 #include <libraw/libraw.h>
 #if RAWNODE_ENABLE_JXL_DNG
@@ -270,6 +271,41 @@ Image decodeRawImage(const std::string &path,
   require(raw && detected == encoding, "RAW dispatch/working encoding");
   return out;
 }
+
+void checkBatchGradeReloadsOpenRaw(const Fixture &fixture) {
+  Files files;
+  const auto open = writeFixture(files, "open", fixture);
+  const auto unopened = writeFixture(files, "unopened", fixture);
+  const auto preset = (files.dir / "working-colour.rawnode.json").u8string();
+  const ColorEncoding original{RgbGamut::Rec2020, TransferFunction::Linear};
+  const ColorEncoding replacement{RgbGamut::Rec709, TransferFunction::Linear};
+  App app;
+  require(openPath(app, open) && app.inputIsRaw && app.inputEncoding == original, "open RAW in Rec.2020");
+  const auto preview = app.preview;
+  PersistGrade grade;
+  std::string error;
+  require(captureGrade(app, grade), "capture grade for RAW replacement");
+  grade.color.rawColorSpace = "rec709";
+  require(updateSidecarGrade(preset, grade, error) && loadPresetFile(preset, grade, error), "load Rec.709 RAW preset");
+
+  const auto result = applyGradeToPhotographs(app, grade, {open, unopened}, [](App &) {});
+  require(result.saved == 2 && result.failures.empty() && result.warnings.empty() && result.error.empty(),
+          "save both RAW grades");
+  require(app.inputEncoding == replacement && app.photoRawWorkingEncoding == replacement && app.preview != preview,
+          "reload the open RAW and rebuild its Preview");
+  checkPixels(app.full, fixture, RgbGamut::Rec709);
+  for (const auto &path : {open, unopened}) {
+    PersistFile saved;
+    require(readGraphSidecar(inputSidecarPath(path), saved, error) == SidecarReadStatus::Loaded &&
+            saved.grade && saved.grade->color.rawColorSpace == "rec709",
+            "persist replacement RAW working colour");
+  }
+  require(app.history.undo(app) && app.inputEncoding == original && app.photoRawWorkingEncoding == original,
+          "Undo reloads the open RAW in its previous working colour");
+  checkPixels(app.full, fixture, RgbGamut::Rec2020);
+  std::fprintf(stderr, "PASS batch grade reloads open RAW in its new working encoding\n");
+}
+
 void checkUngradedBatch(const Fixture &fixture) {
   Files files;
   const auto raw = writeFixture(files, "pair", fixture);
@@ -322,6 +358,7 @@ bool testRawImages() {
     ordinary.orientation = 6;
     test("ordinary-active-rotated", ordinary);
     test("ordinary-colour-709", {}, RgbGamut::Rec709);
+    checkBatchGradeReloadsOpenRaw(ordinary);
 #if RAWNODE_ENABLE_JXL_DNG
     Fixture f;
     f.jxl = true;

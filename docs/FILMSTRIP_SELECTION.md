@@ -62,14 +62,16 @@ For unopened photos, RawNode updates each sidecar atomically without decoding
 the image or running its processors. The editor's Undo command only affects
 its open photo. For a selected open photo, RawNode finishes active edits,
 applies the grade through the editor, records ordinary per-photo history and
-saves immediately. If that save fails, the live grade and Undo step remain
-available. Resolve the reported file problem and use **Save Grade** to retry,
-or use Undo to restore the previous live grade.
+saves immediately. If history recording fails, Undo and Redo pause and the
+result shows a warning. Saving proceeds independently. If the save fails, the
+editor keeps the live grade and any recorded Undo step. Resolve the file problem
+and use **Save Grade** to retry, or use Undo if available.
 
-Each failure is reported with its path and reason. Missing photos and protected
-sidecars are refused. Other destinations continue, and the result counts
-successful saves and failures independently. Successful saves remain in place
-if another destination fails.
+A clean result appears in the application status. A failure or history warning
+opens a result dialog with the affected path and reason. Missing photos and
+protected sidecars are refused. Other destinations continue, and the result
+counts successful saves and failures independently of history warnings.
+Successful saves remain in place if another destination fails.
 
 ## Design and regression evidence
 

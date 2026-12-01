@@ -341,8 +341,6 @@ bool saveCurrentInputSidecar(App &app, std::string *failure) {
 bool usesOpenPhotoGrade(const App &app, const std::string &path) {
   if (app.path.empty()) return false;
   if (path == app.path) return true;
-  // Resolve alternate folder spellings while keeping separately named image
-  // links, which have their own sidecars, distinct.
   std::error_code error;
   const auto openGradePath = fs::u8path(inputSidecarPath(app.path));
   const auto gradePath = fs::u8path(inputSidecarPath(path));
@@ -350,6 +348,34 @@ bool usesOpenPhotoGrade(const App &app, const std::string &path) {
   if (fs::is_symlink(openGradePath, error) || fs::is_symlink(gradePath, error)) return false;
   const auto openGrade = fs::weakly_canonical(openGradePath, error);
   return !error && openGrade == fs::weakly_canonical(gradePath, error) && !error;
+}
+
+static bool applyGradeToPhotograph(App &app, const PersistGrade &grade, const std::string &path,
+                                   void (*finishOpenEdits)(App &), std::string &error, std::string &warning) {
+  std::error_code ec;
+  if (!isSupportedImagePath(path) || !fs::is_regular_file(fs::u8path(path), ec)) {
+    error = path + ": Photograph is missing or cannot be accessed";
+    if (ec) error += ": " + ec.message();
+    return false;
+  }
+  if (!usesOpenPhotoGrade(app, path)) return updateSidecarGrade(inputSidecarPath(path), grade, error);
+  if (app.isPhotoProtected()) {
+    error = path + ": This photograph is read-only. Reopen it after fixing its sidecar.";
+    return false;
+  }
+
+  finishOpenEdits(app);
+  if (!applyGrade(app, grade)) {
+    error = path + ": " + app.getStatus();
+    return false;
+  }
+  if (app.history.hasUnrecordedEdit())
+    warning = path + ": Undo history could not be recorded for the applied grade. Undo and Redo are paused.";
+  if (saveCurrentInputSidecar(app, &error)) return true;
+
+  // Keep the live replacement and the ordinary save warning so the user can retry.
+  error = "Grade changed in the editor but could not be saved. " + error;
+  return false;
 }
 
 GradeApplicationResult applyGradeToPhotographs(App &app, const PersistGrade &grade,
@@ -361,36 +387,17 @@ GradeApplicationResult applyGradeToPhotographs(App &app, const PersistGrade &gra
     result.error = "Wait for export to finish before applying a grade to selected photographs.";
     return result;
   }
-  std::string validatedJson;
-  if (!encodeGraphFile(PersistFile{grade, std::nullopt}, validatedJson, result.error)) return result;
-
   for (const auto &path : paths) {
-    std::string error;
+    std::string error, warning;
+    bool saved = false;
     try {
-      std::error_code ec;
-      if (!isSupportedImagePath(path) || !fs::is_regular_file(fs::u8path(path), ec)) {
-        error = "Photograph is missing or cannot be accessed";
-        if (ec) error += ": " + ec.message();
-      } else if (usesOpenPhotoGrade(app, path)) {
-        if (app.isPhotoProtected()) {
-          error = "This photograph is read-only. Reopen it after fixing its sidecar.";
-        } else {
-          finishOpenEdits(app);
-          if (!applyGrade(app, grade)) error = app.getStatus();
-          // Keep the ordinary Undo step and the live replacement on save
-          // failure. The existing persistence warning and save boundaries
-          // allow the user to retry after fixing the sidecar.
-          else if (saveCurrentInputSidecar(app, &error)) { ++result.saved; continue; }
-          else error = "Grade changed in the editor but could not be saved. " + error;
-        }
-      } else if (updateSidecarGrade(inputSidecarPath(path), grade, error)) {
-        ++result.saved;
-        continue;
-      }
+      saved = applyGradeToPhotograph(app, grade, path, finishOpenEdits, error, warning);
     } catch (const std::exception &failure) {
-      error = failure.what();
+      error = path + ": " + failure.what();
     }
-    result.failures.push_back(path + ": " + error);
+    if (saved) ++result.saved;
+    else result.failures.push_back(std::move(error));
+    if (!warning.empty()) result.warnings.push_back(std::move(warning));
   }
   return result;
 }

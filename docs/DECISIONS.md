@@ -530,6 +530,10 @@ and atomic replacement. Default-preset loading or reconstruction failures stop
 eligible openings before publication or initial saving, as described in
 [project context](PROJECT_CONTEXT.md#saved-grades-and-default-presets).
 
+Batch grade replacement saves the selected open photograph immediately using the
+ordinary live save path. Unopened photographs use the same atomic grade-section
+update directly. See the [Filmstrip workflow](FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs).
+
 ## D051 — Contextual Inspector and editing workspace
 
 **Status:** Accepted
@@ -704,6 +708,8 @@ private-state synchronization, parameter validation and OFX initial-value orderi
 Saving remains governed by D050: history snapshots, availability and any later
 pending-step state never decide whether, when or what to save, and are never
 persisted.
+Batch replacement records history only for the open photograph. A capture
+failure pauses Undo/Redo and produces a warning independent of the save result.
 
 History-only availability distinguishes processors already missing at capture
 from working processors. Previously missing processors remain valid missing nodes;

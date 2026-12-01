@@ -344,8 +344,11 @@ static bool confirmAndApplyGrade(App &app, const PersistGrade &grade,
   const auto summary = std::to_string(result.saved) + " saved, " +
                        std::to_string(result.failures.size()) + " failed.";
   app.setStatus(summary);
+  if (result.failures.empty() && result.warnings.empty()) return true;
+
   std::string details = summary;
-  for (const auto &failure : result.failures) details += "\n\n" + failure;
+  for (const auto &failure : result.failures) details += "\n" + failure;
+  for (const auto &warning : result.warnings) details += "\n" + warning;
   report(details);
   return result.failures.empty();
 }
