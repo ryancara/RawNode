@@ -33,8 +33,10 @@ superseded below:
   Step 7 uses graph-native records, with V1/V2 files protected without migration.
 - **D016:** Native Exposure is a reference processor, not a mandate that all
   tools be native.
-- **D017:** Standard CTL is the core CTL backend; host-specific conventions are
-  adapters.
+- **D017:** Standard CTL is the core CTL backend. Host-specific conventions are
+  adapters. For ART scalars, RawNode follows ART's documented intent and uses
+  the metadata default, then the function-signature default, then zero or
+  false. Metadata-free ART scalar parameters are a supported RawNode extension.
 - **D018:** Plain CTL parameters do not invent UI ranges.
 
 Earlier **D014** allowed speculative graph/node extension fields before they were

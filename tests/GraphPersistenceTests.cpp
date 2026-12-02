@@ -680,8 +680,10 @@ bool testGraphPersistenceArtPreset(App &app) {
   CHECK(app.nodes.size() == 2 && app.nodes[1].processor);
   auto &ctl = app.nodes[1];
   const auto params = ctl.processor->parameters();
-  const auto preset = std::find_if(params.begin(), params.end(), [](const auto &p) { return p.id == "__rawnode_art_preset"; });
-  CHECK(preset != params.end() && !preset->persistValue && preset->value == ParameterValue(1));
+  const auto preset = std::find_if(params.begin(), params.end(), [](const auto &p) {
+    return p.type == ParameterType::Choice && !p.persistValue;
+  });
+  CHECK(preset != params.end() && preset->value == ParameterValue(1));
   auto captured = captureGraph({app.nodes, app.primarySource, app.documentOutput});
   const auto &values = record(captured, ctl.id.value)->paramsJson;
   CHECK(!values.count(preset->id));

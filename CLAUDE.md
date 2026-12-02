@@ -10,9 +10,11 @@ from ofxrawhost.
 It supports one explicit processing graph containing native processors, OpenFX
 plugins and CTL processors, with a dockable Nodes panel and switchable List/Graph
 presentation. D051's workspace and graph editing stages are merged as PR #80
-and PR #82. PR 2C's contextual placement was merged as PR #87; Step 8
-non-AI masking is in progress. Future plans include DCTL, LUTs, compositing
-and local adjustments.
+and PR #82. PR 2C's contextual placement was merged as PR #87. Further Step 8
+masking development is temporarily paused while
+[CTL completion](ROADMAP.md#ctl-completion) takes priority. DCTL development
+follows the revised CTL milestone. LUTs, compositing and further local
+adjustments are planned separately.
 
 macOS is currently the primary development platform, but the architecture should
 remain cross-platform for macOS, Windows and Linux.

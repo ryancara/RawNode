@@ -21,8 +21,9 @@ The project is evolving from a simple still-image OpenFX host into a general
 non-destructive photo editor built around a processor graph.
 
 RawNode currently supports native processors, OpenFX processors and CTL.
-Practical masking is in progress on the existing branching graph. DCTL,
-LUT/CLF and further compositing and local-adjustment tools are planned separately.
+Further Step 8 masking development is temporarily paused. CTL completion is
+the immediate focus, followed by DCTL development. LUT/CLF, further compositing
+and local-adjustment tools are planned separately.
 
 macOS is the primary development platform today. The codebase should remain
 cross-platform for macOS, Windows and Linux.
@@ -708,7 +709,7 @@ Focused acceptance and native GUI checks are in
 [RADIAL_HANDLES_VALIDATION.md](RADIAL_HANDLES_VALIDATION.md) and
 [MASK_OVERLAY_VALIDATION.md](MASK_OVERLAY_VALIDATION.md).
 
-**Step 8 in progress.** D054 and [STEP8_MASKING_CONTRACT.md](STEP8_MASKING_CONTRACT.md)
+**Step 8 temporarily paused.** D054 and [STEP8_MASKING_CONTRACT.md](STEP8_MASKING_CONTRACT.md)
 record Inactive Mask bypass, unary generic Opacity and explicit binary Combine
 direction. PRs #97–#102 are merged, including native Radial Mask → Exposure and
 Mask Only preview, with owner-reported independent Claude review and native macOS
@@ -842,7 +843,7 @@ The remaining sequence is:
     Switchable Graph/List editor                   [#79/#80/#82/#87 merged, D047/D051]
           |
           v
-    Step 8: Practical non-AI masking workflows        [in progress]
+    Step 8: Practical non-AI masking workflows        [paused during CTL completion]
           |
           v
     Performance and responsiveness checkpoint        [planned after the Step 8 exit gate]
@@ -925,9 +926,11 @@ the [command bindings design](COMMAND_BINDINGS_DESIGN.md).
 The Filmstrip and Preset Panel support [multi-photo full-grade replacement](FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs)
 using the existing selection, live Replace and atomic sidecar updates.
 
-Step 8 masking can proceed alongside those workflows. Its agreed exit gate is
-the mandatory feature condition for Step 9, with the performance checkpoint
-immediately before the audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)
+[CTL completion](../ROADMAP.md#ctl-completion) is the immediate focus. Complete
+the [shared SDR colour-management package](../ROADMAP.md#shared-sdr-colour-management)
+before closing that milestone and starting DCTL. The Step 8 exit gate
+remains the mandatory feature condition for Step 9, with the
+performance checkpoint immediately before the audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)
 are a separate planned milestone with native cross-platform validation.
 
 ### Graph/List baseline
@@ -966,11 +969,6 @@ implementation/architecture review are complete. These focused corrections do
 not reopen the architecture audit or add numbered steps. Unrelated image-format
 and lifetime findings stay tracked separately and need not delay Graph View.
 
-Colour-management design and DCTL/LUT or other processor work may continue
-independently when appropriate. Step 5 is not a prerequisite for that unrelated
-work, provided it respects the accepted graph/mask contract and does not introduce
-conflicting architecture.
-
 The Step 6 implementation retains the existing ownership boundary and sequential
 whole-graph invalidation. Processor creation may enter a mutation even on failure;
 staging assumes one control thread and fixed port interfaces. Future SlotSettings
@@ -1007,10 +1005,10 @@ coverage independently checks chunks, CRCs, profiles and pixels.
 **Completed Graph/List UI delivery (D047):** visual foundation (#79),
 workspace/Inspector (#80), wiring/deletion (#82) and contextual placement
 (#87, PR 2C) are merged; outstanding native/platform checks remain tracked
-separately. **Step 8 masking is in progress** (first production Mask path and
-Mask Only preview merged as #101–#102). Those earlier corrections were a
-preparatory gate, not extra architecture migration steps. The newly approved
-Step 9 whole-codebase quality audit (D055) is a distinct future milestone.
+separately. The first production Mask path and Mask Only preview merged as
+#101–#102 before the Step 8 pause. Those earlier corrections were a preparatory
+gate. The Step 9 whole-codebase quality audit (D055) remains a distinct future
+milestone.
 
 **Tracked separately; not prerequisites for Graph View:** TIFF
 photometric/extra-channel handling, EXR chromaticities, and the existing JPEG
