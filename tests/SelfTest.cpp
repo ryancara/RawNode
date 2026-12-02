@@ -3469,7 +3469,7 @@ static int runSelfTestsImpl() {
       if (!badDefault.good()) return fail("ctl invalid default test write");
     }
     if (CtlProcessor::create(badDefaultPath.string(), &ctlError) ||
-        ctlError != "CTL parameter gain has an invalid default value")
+        ctlError != "CTL parameter gain has a non-finite default value")
       return fail(("ctl non-finite default diagnostic: " + ctlError).c_str());
     fs::remove(badDefaultPath);
     fs::remove(badSyntaxPath);
@@ -3966,6 +3966,20 @@ static int runSelfTestsImpl() {
                                               "void ART_main(" + artRgb + ", float k) { ro = r * k; go = g; bo = b; }\n"),
                   "invalid @ART-param definition for k"))
       return fail("ART malformed @ART-param error");
+    const std::string artInteger = "void ART_main(" + artRgb +
+        ", int count) { ro = count; go = g; bo = b; }\n";
+    for (const char *invalid : {"-10, 10, 0.5", "-10, 2147483648", "-2147483649, 10"}) {
+      const std::string metadata = std::string("// @ART-param: [\"count\", \"Count\", ") + invalid + "]\n";
+      if (!contains(artLoadError("BadIntegerMetadata.ctl", metadata + artInteger),
+                    "invalid @ART-param definition for count"))
+        return fail((std::string("ART invalid integer metadata: ") + invalid).c_str());
+    }
+    if (!contains(artLoadError("BadIntegerPreset.ctl",
+                               "// @ART-param: [\"count\", \"Count\", -10, 10, 0]\n"
+                               "// @ART-preset: [\"bad\", \"Bad\", {\"count\": 1.5}]\n" + artInteger),
+                  "invalid value for ART preset parameter count"))
+      return fail("ART fractional integer preset value");
+    printf("ok  ART CTL rejects fractional integer defaults/presets and out-of-range integer bounds\n");
     if (!contains(artLoadError("EmptyChoice.ctl", "// @ART-param: [\"mode\", \"Mode\", []]\n"
                                                   "void ART_main(" + artRgb + ", int mode) { ro = mode; go = g; bo = b; }\n"),
                   "invalid @ART-param definition for mode"))

@@ -987,6 +987,8 @@ struct CtlProcessor::Impl {
           const ParameterValue raw =
               artPresetValue(member.second, exposedParameters[(size_t)index].type, where, member.first);
           ParameterValue value;
+          // Match ART's first-option fallback for unmapped preset choices so
+          // the displayed, rendered and saved values agree.
           if (!normaliseValue(exposedParameters[(size_t)index], raw, value,
                               /*fallbackToFirstChoice=*/true))
             throw ContractError(where + "invalid value for ART preset parameter " + member.first);
@@ -1038,7 +1040,7 @@ struct CtlProcessor::Impl {
         binding.arg = arg;
         binding.type = type;
         if (!normaliseValue(binding, readValue(arg, type), binding.defaultValue))
-          throw ContractError("CTL parameter " + name + " has an invalid default value");
+          throw ContractError("CTL parameter " + name + " has a non-finite default value");
         parameterValues.push_back(binding.defaultValue);
         exposedParameters.push_back(std::move(binding));
       }
@@ -1189,6 +1191,7 @@ bool CtlProcessor::resetParameter(const std::string &id, bool notify) {
   (void)notify;
   if (!impl_) return false;
 
+  // Only script arguments have resettable values. The preset selector is transient UI state.
   const int index = impl_->findParameter(id);
   if (index < 0) return false;
 

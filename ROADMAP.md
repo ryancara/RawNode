@@ -117,11 +117,11 @@ are non-blocking follow-ups.
   Inspector/workspace, PR #82 the focused wiring/deletion interactions, and
   PR #87 (PR 2C) contextual Add Processor placement. Any unrecorded native
   validation remains tracked separately.
-- **Step 8 — in progress:** practical non-AI masking workflows
-  under the Step 5 and Step 8 contracts. TIFF and EXR format correctness and
-  JPEG encoder UB remain independently tracked follow-ups. Correct TIFF
-  photometric and extra-channel handling before introducing external TIFF Mask
-  inputs.
+- **Step 8 — temporarily paused during CTL completion:** practical non-AI
+  masking workflows under the Step 5 and Step 8 contracts. TIFF and EXR format
+  correctness and JPEG encoder UB remain independently tracked follow-ups.
+  Correct TIFF photometric and extra-channel handling before introducing
+  external TIFF Mask inputs.
 
 The completed stabilisation tasks are not extra migration steps.
 
@@ -196,39 +196,52 @@ persistence. See the [workflow and Undo limits](docs/FILMSTRIP_SELECTION.md#appl
 
 ## CTL completion
 
-Begin with scalar correctness and graph persistence. The milestone also covers
-the remaining verified correctness fixes, focused CTL implementation
-simplifications, preview cancellation, diagnostics, shared Inspector
-improvements, ART hue/saturation, module discovery, and practical standard CTL
-interoperability.
+Independent Codex and Claude audits of the same merged baseline found the
+existing processor architecture sound. Complete the milestone within that
+architecture in this sequence.
 
-ART curve parameters, spatial guides, pipettes and LUT baking are deferred to
-separate milestones. DCTL development can begin once the revised CTL scope is
-complete. Keep RawNode BSD-licensed with explicit colour management. Exclude
-GPL-derived ART and BaseGrade implementation code.
+1. Scalar correctness and persistence ([PR #140](https://github.com/ryancara/RawNode/pull/140)).
+2. Cancellation and diagnostics, including retained reasons for unavailable
+   processors and useful runtime errors.
+3. Shared JSON parser reuse, consolidated ART metadata parsing, and CTL
+   implementation simplifications supported by the audit evidence.
+4. Deterministic module imports and processor discovery.
+5. Shared Inspector numeric precision and tooltip improvements.
+6. ART hue/saturation support.
+7. Declared ART colour-space information without automatic conversions.
+8. Practical standard CTL interoperability and final compatibility validation.
 
-Deliver focused draft PRs with proportionate tests and independent Claude
-review. Merge requires owner approval.
+Closely related work packages may share a draft PR when independently
+reviewable. Each PR includes proportionate tests and independent Claude review
+before owner approval to merge.
+
+Complete the separate [shared SDR colour-management package](#shared-sdr-colour-management)
+before closing the CTL milestone and beginning DCTL. ART curve parameters,
+spatial guides, pipettes and LUT baking are deferred to separate milestones.
+Keep RawNode BSD-licensed with explicit colour management. Exclude GPL-derived
+ART and BaseGrade implementation code.
+
+## Shared SDR colour management
+
+Add ProPhoto RGB and Adobe RGB gamuts, Gamma 1.8, 2.2, 2.4 and 2.6 transfer
+functions, and the standard ProPhoto RGB and Adobe RGB transfer functions.
+
+Reuse the shared colour registries, CST implementation and ICC profile
+infrastructure. Preserve existing colour encoding identities and numerical
+behaviour. PQ and HLG require a separate HDR workflow assessment.
 
 ## DCTL compatibility
 
-Implement incrementally.
+DCTL development follows CTL completion. DCTL is a separate execution backend
+that uses the existing Processor interface, generic parameters, graph,
+Inspector, persistence, history and render runtime. Its execution technology
+requires separate investigation. Keep each backend's execution code specific to
+its own requirements.
 
-Initial target:
-
-- basic RGB transforms;
-- common scalar/vector maths;
-- `DEFINE_UI_PARAMS` parsing;
-- colour-processing DCTLs.
-
-Later possibilities:
-
-- textures / spatial operations;
-- includes;
-- LUT access;
-- broader Resolve compatibility.
-
-Do not require perfect Resolve compatibility before DCTL becomes useful.
+Start with basic RGB transforms, common maths and vector types, and UI
+parameters such as those declared with `DEFINE_UI_PARAMS`. Texture sampling and
+spatial effects are a planned subsequent stage. Includes, LUT access and
+broader Resolve compatibility can be evaluated separately.
 
 ## LUT and CLF processors
 
@@ -437,7 +450,7 @@ absent placement hides tint with an explanation. See
 [validation and native checklist](docs/MASK_OVERLAY_VALIDATION.md).
 Outward feathering remains a separate product change.
 
-**Step 8 in progress:** PRs #97–#102 are merged, including Inactive bypass, Image Mask/Opacity, native Radial Mask → Exposure and Mask Only inspection. Photo remains the default, and explicit Mask Only inspects the selected typed Mask output through the existing runtime.
+**Step 8 progress before the CTL pause:** PRs #97–#102 are merged, including Inactive bypass, Image Mask/Opacity, native Radial Mask → Exposure and Mask Only inspection. Photo remains the default, and explicit Mask Only inspects the selected typed Mask output through the existing runtime.
 
 **Step 8 approved contract:** [docs/STEP8_MASKING_CONTRACT.md](docs/STEP8_MASKING_CONTRACT.md), D054. Mask generators bypass to Inactive (not white/black), Image/Mask transforms bypass to same-type pass-through, and generic Opacity is available on unary transforms with a defined compatible pass-through. Standalone generators and Mask Combine have no generic Opacity initially. A dedicated binary Combine node ignores inactive operands when enabled, while its own bypass passes through A; keep unavailable distinct from intentionally inactive. Retain one typed scalar Mask graph and no separate scheduler/alpha channel. Implement in focused PRs: evaluator-only Inactive bypass, Image-node Mask/Opacity, Radial->Exposure, preview handles/modes, Combine and modifiers. The precise Combine arithmetic is deferred until Combine implementation. Radial coordinates and inward feather are specified in the contract. Native geometric generators produce typed Mask directly; CTL/future DCTL retain Image output. A future visible persisted Image → Mask node extracts explicit R/G/B/A, with optional later undoable automatic insertion.
 
@@ -516,6 +529,10 @@ focused approval and validation.
   conversion took approximately one second in those Linux investigations.
   Row-based parallelism could benefit ordinary RAW as well as JPEG XL, but
   no parallel conversion speedup has yet been measured.
+- **CTL processor reconstruction:** The CTL audits identified significant
+  reconstruction cost for ACES 2.0 processors. Measure it separately from
+  pixel execution during representative Undo/Redo and batch export. Any
+  interpreter cache requires its own evidence and owner approval.
 - **Interactive editing:** Profile actual node parameter edits, preview latency,
   CTL/OFX/native processing and repeated graph evaluation separately from RAW
   loading. Do not assume decoder optimisations improve slider responsiveness.
