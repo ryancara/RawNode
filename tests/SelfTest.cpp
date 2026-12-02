@@ -3126,9 +3126,8 @@ static int runSelfTestsImpl() {
     {
       std::ofstream lib(libPath.string(), std::ios::binary);
       lib << "float applyGain(float x, float gain) { return x * gain; }\n"
-             "varying float sampleTable(varying int index) {\n"
-             "  const float table[2] = {0.5, 1.0};\n"
-             "  return table[index];\n"
+             "void checkInput(varying float value) {\n"
+             "  assert(value < 1.0);\n"
              "}\n";
       if (!lib.good()) return fail("ctl library test write");
     }
@@ -3503,29 +3502,29 @@ static int runSelfTestsImpl() {
         !ctlMissing.nodes.back().unavailableReason.empty())
       return fail("ctl successful restoration clears diagnostic");
 
-    const auto runtimePath = ctlDir / "RuntimeBounds.ctl";
+    const auto runtimePath = ctlDir / "RuntimeAssert.ctl";
     {
       std::ofstream script(runtimePath, std::ios::binary);
       script << "import \"GainLib\";\n"
                 "void main(varying float rIn, varying float gIn, varying float bIn,\n"
-                "          output varying float rOut, output varying float gOut, output varying float bOut, int index = 2) {\n"
-                "  rOut = sampleTable(index); gOut = gIn; bOut = bIn;\n"
+                "          output varying float rOut, output varying float gOut, output varying float bOut) {\n"
+                "  checkInput(rIn); rOut = rIn; gOut = gIn; bOut = bIn;\n"
                 "}\n";
       if (!script.good()) return fail("ctl runtime error script write");
     }
-    auto bounds = CtlProcessor::create(runtimePath.string(), &ctlError);
-    if (!bounds) return fail(("ctl runtime error script load: " + ctlError).c_str());
-    Image boundsOut;
-    const auto boundsError = bounds->render(Image{{2.0f, 0.0f, 0.0f, 1.0f}, 1, 1}, boundsOut, {});
-    const std::string moduleLocation = "GainLib.ctl:4:";
-    const auto moduleStart = boundsError.message.find(moduleLocation);
-    if (boundsError.ok || boundsError.message.find("Array index out of range") == std::string::npos ||
-        boundsError.message.find("RuntimeBounds.ctl:") == std::string::npos ||
+    auto asserting = CtlProcessor::create(runtimePath.string(), &ctlError);
+    if (!asserting) return fail(("ctl runtime error script load: " + ctlError).c_str());
+    Image assertionOut;
+    const auto assertion = asserting->render(Image{{2.0f, 0.0f, 0.0f, 1.0f}, 1, 1}, assertionOut, {});
+    const std::string moduleLocation = "GainLib.ctl:3:";
+    const auto moduleStart = assertion.message.find(moduleLocation);
+    if (assertion.ok || assertion.message.find("CTL assertion failed") == std::string::npos ||
+        assertion.message.find("RuntimeAssert.ctl:") == std::string::npos ||
         moduleStart == std::string::npos ||
-        boundsError.message.find(moduleLocation, moduleStart + moduleLocation.size()) != std::string::npos ||
-        boundsError.message.find_first_of("\r\n") != std::string::npos ||
-        boundsError.message.find(ctlDir.string()) != std::string::npos)
-      return fail(("ctl runtime diagnostic: " + boundsError.message).c_str());
+        assertion.message.find(moduleLocation, moduleStart + moduleLocation.size()) != std::string::npos ||
+        assertion.message.find_first_of("\r\n") != std::string::npos ||
+        assertion.message.find(ctlDir.string()) != std::string::npos)
+      return fail(("ctl runtime diagnostic: " + assertion.message).c_str());
 
     const fs::path badDefaultPath = ctlDir / "BadDefault.ctl";
     {
