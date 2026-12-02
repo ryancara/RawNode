@@ -22,8 +22,8 @@ non-destructive photo editor built around a processor graph.
 
 RawNode currently supports native processors, OpenFX processors and CTL.
 Further Step 8 masking development is temporarily paused. CTL completion is
-the immediate focus, followed by DCTL development. LUT/CLF, further compositing
-and local-adjustment tools are planned separately.
+the immediate focus, followed by DCTL development before masking resumes.
+LUT/CLF, further compositing and local-adjustment tools are planned separately.
 
 macOS is the primary development platform today. The codebase should remain
 cross-platform for macOS, Windows and Linux.
@@ -843,7 +843,7 @@ The remaining sequence is:
     Switchable Graph/List editor                   [#79/#80/#82/#87 merged, D047/D051]
           |
           v
-    Step 8: Practical non-AI masking workflows        [paused during CTL completion]
+    Step 8: Practical non-AI masking workflows        [paused through CTL and DCTL work]
           |
           v
     Performance and responsiveness checkpoint        [planned after the Step 8 exit gate]
@@ -928,9 +928,10 @@ using the existing selection, live Replace and atomic sidecar updates.
 
 [CTL completion](../ROADMAP.md#ctl-completion) is the immediate focus. Complete
 the [shared SDR colour-management package](../ROADMAP.md#shared-sdr-colour-management)
-before closing that milestone and starting DCTL. The Step 8 exit gate
-remains the mandatory feature condition for Step 9, with the
-performance checkpoint immediately before the audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)
+before closing that milestone and starting DCTL. Practical masking resumes
+after DCTL development. The Step 8 exit gate remains the mandatory feature
+condition for Step 9, with the performance checkpoint immediately before the
+audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)
 are a separate planned milestone with native cross-platform validation.
 
 ### Graph/List baseline

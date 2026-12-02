@@ -4,16 +4,22 @@
 
 #include <cstddef>
 #include <deque>
+#include <map>
+#include <optional>
+#include <string>
 
 struct App;
 
 namespace document_detail {
 class DocumentMutation;
-// Detached logical state only; availability never enters the sidecar schema.
-// Every processor operation has an entry: true was working, false was missing.
+// One entry per processor node. An absent value marks a working processor;
+// a string marks an unavailable processor and may supply its creation error.
+using ProcessorAvailability = std::map<std::string, std::optional<std::string>>;
+
+// Detached state for Undo/Redo. Availability stays in memory.
 struct GradeSnapshot {
   PersistGrade grade;
-  std::map<std::string, bool> workingProcessors;
+  ProcessorAvailability processorAvailability;
 };
 }
 

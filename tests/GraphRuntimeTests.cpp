@@ -6,6 +6,7 @@
 #include "GraphCommands.h"
 #include "GraphDepthFixtures.h"
 #include "NodeGraph.h"
+#include "RenderCancellationTestAccess.h"
 #include "RenderRuntimeTestAccess.h"
 #include "RenderPipeline.h"
 #include "persist/DocumentActions.h"
@@ -13,6 +14,9 @@
 #include "ofx/OfxHost.h"
 #include "ofxParam.h"
 #include "ui/UiContext.h"
+
+#include <CtlMessage.h>
+#include <CtlSimdInterpreter.h>
 
 #include <atomic>
 #include <chrono>
@@ -1779,6 +1783,95 @@ static bool testParameterPreviewSupersession() {
   return testParameterDuringPreview(false) && testParameterDuringPreview(true);
 }
 
+// Observe the real interpreter's print call once per batch. The process-wide
+// callback is changed only before this fixture's worker starts and after it joins.
+struct CtlBatchProbe {
+  static CtlBatchProbe *active;
+  Ctl::MessageOutputFunction previous = nullptr;
+  std::atomic<int> *cancelEpoch = nullptr;
+  Gate *gate = nullptr;
+  int batches = 0;
+
+  CtlBatchProbe() {
+    active = this;
+    previous = Ctl::setMessageOutputFunction(onMessage);
+  }
+  ~CtlBatchProbe() {
+    Ctl::setMessageOutputFunction(previous);
+    active = nullptr;
+  }
+  static void onMessage(const std::string &message) {
+    if (message != "RawNode CTL batch") {
+      if (active->previous) active->previous(message);
+      return;
+    }
+    ++active->batches;
+    if (active->cancelEpoch) ++*active->cancelEpoch;
+    if (active->gate && active->batches == 1) active->gate->hold();
+  }
+};
+CtlBatchProbe *CtlBatchProbe::active = nullptr;
+
+static bool testCtlCancellation() {
+  Files files;
+  const auto script = files.path("Batch.ctl");
+  {
+    std::ofstream out(script);
+    out << "void main(varying float rIn, varying float gIn, varying float bIn,\n"
+           "          output varying float rOut, output varying float gOut, output varying float bOut) {\n"
+           "  print_string(\"RawNode CTL batch\");\n"
+           "  rOut = 2.0 * rIn; gOut = 2.0 * gIn; bOut = 2.0 * bIn;\n"
+           "}\n";
+    CHECK(out.good());
+  }
+  App app;
+  const int width = int(Ctl::SimdInterpreter().maxSamples()) + 1;
+  app.full = raster(width, 1);
+  app.preview = std::make_shared<Image>(app.full);
+  CHECK(addCtlNode(app, script));
+  auto &processor = *selectedNode(app)->processor;
+
+  CtlBatchProbe probe;
+  std::atomic<int> epoch{0};
+  const auto cancellation = RenderCancellationTestAccess::token(epoch, 1);
+  Image output = raster(1, 2, 0.125f);
+  const Image sentinel = output;
+  CHECK(processor.render(*app.preview, output, cancellation).ok);
+  CHECK(probe.batches == 0 && output.w == sentinel.w && output.h == sentinel.h && output.px == sentinel.px);
+
+  epoch = 1;
+  probe.cancelEpoch = &epoch;
+  CHECK(processor.render(*app.preview, output, cancellation).ok && cancellation.cancelled());
+  CHECK(probe.batches == 1);
+
+  epoch = 1;
+  probe.batches = 0;
+  const auto evaluated = evaluateGraph({app.nodes, app.primarySource, app.documentOutput}, app.documentOutput,
+      {EvaluationPurpose::Preview, width, 1, width, 1}, app.preview, cancellation);
+  CHECK(probe.batches == 1 && evaluated.state == EvaluationState::Cancelled &&
+        std::holds_alternative<std::monostate>(evaluated.value) && evaluated.diagnostics.empty());
+
+  // Supersede an actual CTL preview at the first batch. The replacement runs
+  // both batches, while the cancelled render never reaches publication.
+  probe.cancelEpoch = nullptr;
+  probe.batches = 0;
+  Gate gate;
+  probe.gate = &gate;
+  gate.arm();
+  int publications = 0;
+  RenderRuntimeTestAccess::publication(app.renderer, [](void *context, const OutputRef &) {
+    ++*static_cast<int *>(context);
+  }, &publications);
+  GateWorkerGuard guard{app, gate};
+  app.renderer.start();
+  CHECK(gate.wait(1));
+  app.renderer.requestPreview();
+  gate.unblock();
+  CHECK(idle(app) && probe.batches == 3 && publications == 1);
+  CHECK(pixels(app, 2.0f));
+  return true;
+}
+
 static bool testRejectedParameterEdits() {
   Files files;
   for (int demand = 0; demand < 4; ++demand) {
@@ -1950,6 +2043,7 @@ bool testGraphRuntime() {
       {"Over-depth worker returns Error, then evaluates a repaired boundary graph", testOverDepthWorker},
       {"Shared parameter set/reset schedule numerical previews and preserve inspection", testParameterPreview},
       {"Native/CTL parameter edits stay responsive during preview and supersede old output", testParameterPreviewSupersession},
+      {"CTL cancellation stops between batches and discards obsolete previews", testCtlCancellation},
       {"Rejected parameter edits preserve idle/pending/active/export demand and export pixels; editing recovers", testRejectedParameterEdits},
       {"OFX shared set/reset/activate schedule once, preserve notifications and render button state", testOfxParameterScheduling},
       {"6D creation, move/delete, derived capture order and V2 topology restore", testTopologyAndV2},

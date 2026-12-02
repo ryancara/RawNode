@@ -346,7 +346,8 @@ class Evaluation {
     // warning. Their unused coverage must not turn that fallback into an edit.
     if (!node.processor) {
       diagnose(DiagnosticLevel::Warning, output, "Missing Image processor; passing input through" +
-               (node.storedIdentifier.empty() ? std::string() : ": " + node.storedIdentifier));
+               (node.storedIdentifier.empty() ? std::string() : ": " + node.storedIdentifier) +
+               (node.unavailableReason.empty() ? "" : " (" + node.unavailableReason + ")"));
       return upstream;
     }
     auto mask = coverage(output, image);

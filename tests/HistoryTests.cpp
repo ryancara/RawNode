@@ -206,7 +206,7 @@ bool availabilityAndRedoMemory() {
   CHECK(document_detail::captureGradeSnapshot(app, missing));
   std::string before, after, error;
   CHECK(encodeTransferPayload(working.grade, before, error) && encodeTransferPayload(missing.grade, after, error));
-  CHECK(before == after && working.workingProcessors != missing.workingProcessors);
+  CHECK(before == after && working.processorAvailability != missing.processorAvailability);
   const auto size = app.history.size();
   CHECK(app.history.recordCompletedEdit(app) && app.history.size() == size + 1);
   CHECK(app.history.undo(app) && findNode(app, id)->processor);
@@ -331,6 +331,7 @@ bool reconstructionAndFailure() {
   CHECK(app.history.size() == size && app.history.cursor() == cursor && app.history.bytes() == memory);
   CHECK(findNode(app, native)->processor.get() == owner && app.full.px.data() == pixels && !findNode(app, id));
   CHECK(app.getStatus().find("Could not reconstruct working processor") != std::string::npos);
+  CHECK(app.getStatus().find("CTL file not found") != std::string::npos);
   write(script, ctl);
   CHECK(app.history.undo(app) && findNode(app, id)->processor->backend() == ProcessorBackend::CTL);
   CHECK(app.history.size() == size && app.history.cursor() == cursor - 1); // Replay never records recursively.
@@ -342,7 +343,17 @@ bool reconstructionAndFailure() {
     CHECK(result.state == EvaluationState::Available);
     CHECK(std::get<ImageValue>(result.value)->px == (std::vector<float>{.75f, -1.5f, 6, .375f}));
   }
+  PersistGrade grade;
+  CHECK(captureGrade(app, grade));
   CHECK(app.history.redo(app) && !findNode(app, id) && app.history.size() == size);
+  fs::remove(script);
+  CHECK(applyGrade(app, grade) && findNode(app, id)->isMissingProcessor());
+  CHECK(findNode(app, id)->unavailableReason == "CTL file not found");
+  CHECK(app.history.undo(app) && !findNode(app, id));
+  write(script, ctl);
+  CHECK(app.history.redo(app) && findNode(app, id)->isMissingProcessor());
+  CHECK(findNode(app, id)->unavailableReason == "CTL file not found");
+  CHECK(applyGrade(app, grade) && findNode(app, id)->processor && findNode(app, id)->unavailableReason.empty());
   CHECK(bytes(inputSidecarPath(path)) == sidecar);
   return true;
 }
@@ -366,11 +377,11 @@ bool photoLifetimeAndGuards() {
   // owns the live grade, including after its item is ready for collection.
   CHECK(test_export::start(app, files.path("history-export.png")));
   app.renderer.joinExport();
-  document_detail::GradeSnapshot untouched; untouched.workingProcessors["untouched"] = true;
+  document_detail::GradeSnapshot untouched; untouched.processorAvailability["untouched"] = std::nullopt;
   CHECK(!document_detail::captureGradeSnapshot(app, untouched));
   CHECK(!app.history.undo(app) && !app.history.redo(app) && !app.history.recordCompletedEdit(app));
   CHECK(test_export::finish(app));
-  CHECK(untouched.workingProcessors.count("untouched"));
+  CHECK(untouched.processorAvailability.count("untouched"));
   CHECK(app.history.size() == size && app.history.cursor() == cursor);
   CHECK(app.history.recordCompletedEdit(app) && app.history.canRedo());
   {

@@ -37,10 +37,11 @@ The current codebase is a clean base for feature development. New work should re
 4. [Configurable commands and input bindings](#configurable-commands-and-input-bindings) (implemented).
 5. [Multi-photo grade/preset application](#multi-photo-grade-and-preset-application)
    using Filmstrip selection and existing grade persistence (implemented).
-6. [CTL completion](#ctl-completion) before starting [DCTL](#dctl-compatibility).
-7. [Resume practical Step 8 masking](#masks-and-local-adjustments).
-8. [Performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint).
-9. [Step 9 whole-codebase audit](#step-9--comprehensive-readability-simplicity-and-architecture-audit-planned).
+6. [CTL completion](#ctl-completion).
+7. [DCTL development](#dctl-compatibility).
+8. [Resume practical Step 8 masking](#masks-and-local-adjustments).
+9. [Performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint).
+10. [Step 9 whole-codebase audit](#step-9--comprehensive-readability-simplicity-and-architecture-audit-planned).
 
 ### Hard dependencies
 
@@ -48,8 +49,8 @@ Default preset selection and configurable command bindings require
 the Settings UI. The Preset Panel depends on the preset root stored in Settings and
 existing preset operations. CTL discovery depends on the stored CTL scripts
 directory. Multi-photo application builds on the merged Filmstrip selection
-and grade persistence. Further Step 8 masking is temporarily paused while CTL
-completion takes priority.
+and grade persistence. Further Step 8 masking is temporarily paused through
+CTL completion and DCTL development.
 
 The agreed Step 8 exit gate is Step 9's mandatory feature entry condition.
 After the gate, run the bounded performance checkpoint immediately before the
@@ -117,8 +118,8 @@ are non-blocking follow-ups.
   Inspector/workspace, PR #82 the focused wiring/deletion interactions, and
   PR #87 (PR 2C) contextual Add Processor placement. Any unrecorded native
   validation remains tracked separately.
-- **Step 8 — temporarily paused during CTL completion:** practical non-AI
-  masking workflows under the Step 5 and Step 8 contracts. TIFF and EXR format
+- **Step 8 — temporarily paused through CTL completion and DCTL development:**
+  practical non-AI masking workflows under the Step 5 and Step 8 contracts. TIFF and EXR format
   correctness and JPEG encoder UB remain independently tracked follow-ups.
   Correct TIFF photometric and extra-channel handling before introducing
   external TIFF Mask inputs.

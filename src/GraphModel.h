@@ -147,6 +147,8 @@ struct Node {
   bool isMissingProcessor() const {
     return isProcessorOperation(operation) && !processor;
   }
+  // Transient creation diagnostic for an unavailable processor.
+  std::string unavailableReason;
 
   InputBindings fixedInputs;
   // Vector position is semantic order. SlotId is node-local identity, never

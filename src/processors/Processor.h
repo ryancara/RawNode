@@ -79,6 +79,8 @@ class Processor {
 
   // Input/output are bottom-up float RGBA in whatever colour space the chain
   // has reached at this node. Input and output must be distinct Images.
+  // The caller owns exclusive render access to this instance. Preview parameter
+  // reads and edits may overlap rendering and need backend synchronization.
   // Report any explicit coordinate mapping in this call's ProcessorResult;
   // never expose geometry through a separate query against mutable state.
   //

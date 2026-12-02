@@ -89,10 +89,10 @@ struct RestoredGraph {
 // Construct a detached graph, or throw on invalid structure or installed
 // parameter values. Does not publish a document or schedule rendering.
 // History supplies complete availability by processor NodeId. Working instances
-// must reconstruct with the recorded identity; missing instances stay missing.
+// must reconstruct with the recorded identity; missing instances retain their reason.
 // Ordinary sidecars/presets omit it and retain their missing-plugin policy.
 RestoredGraph restoreGraph(const PersistGraph &graph,
-                           const std::map<std::string, bool> *workingProcessors = nullptr);
+                           const ProcessorAvailability *availability = nullptr);
 
 RestoredGraph sourceOnlyGraph();
 // Resolve saved colour settings and rebuild the detached graph under execution

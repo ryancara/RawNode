@@ -51,7 +51,7 @@ static NodeId makeNodeId(const std::vector<Node> &nodes);
 static PersistNode capturePersistedNode(const Node &node, bool graphNative = false);
 static std::vector<NodeId> linearCaptureOrder(const App &app);
 static Node restoredNode(const std::vector<Node> &nodes, const PersistNode &persisted, bool preserveId,
-                         bool graphNative = false, bool keepMissing = false);
+                         bool graphNative = false, const std::string *recordedUnavailableReason = nullptr);
 static bool parameterHasUnknownChoiceId(const Node &node, const ProcessorParameter &param);
 static bool persistedParameterType(ParameterType type);
 static std::string paramValueJson(const ProcessorParameter &param);
@@ -582,17 +582,17 @@ PersistGraph captureGraph(GraphView graph) {
 }
 
 namespace document_detail {
-RestoredGraph restoreGraph(const PersistGraph &graph, const std::map<std::string, bool> *workingProcessors) {
+RestoredGraph restoreGraph(const PersistGraph &graph, const ProcessorAvailability *availability) {
   const auto error = persist_detail::graphRecordError(graph, true);
   if (!error.empty()) throw std::runtime_error(error);
-  if (workingProcessors) {
+  if (availability) {
     size_t processors = 0;
     for (const auto &record : graph.nodes) if (isProcessorOperation(record.operation)) {
       ++processors;
-      if (workingProcessors->find(record.id) == workingProcessors->end())
+      if (availability->find(record.id) == availability->end())
         throw std::runtime_error("Missing history processor availability: " + record.id);
     }
-    if (processors != workingProcessors->size()) throw std::runtime_error("Invalid history processor availability");
+    if (processors != availability->size()) throw std::runtime_error("Invalid history processor availability");
   }
   RestoredGraph restored;
   restored.primarySource = graph.primarySource;
@@ -601,15 +601,21 @@ RestoredGraph restoreGraph(const PersistGraph &graph, const std::map<std::string
   // First restore identities and backend state. Bindings may refer forwards in
   // storage; no insertion/splice command may infer topology from this order.
   for (const auto &record : graph.nodes) {
-    const bool keepMissing = workingProcessors && isProcessorOperation(record.operation) &&
-                             !workingProcessors->at(record.id);
-    Node node = isProcessorOperation(record.operation)
-        ? restoredNode(restored.nodes, record, /*preserveId=*/true, /*graphNative=*/true, keepMissing) : Node(record.operation);
-    if (workingProcessors && isProcessorOperation(record.operation) && !keepMissing &&
+    const bool processorNode = isProcessorOperation(record.operation);
+    const std::string *recordedUnavailableReason = nullptr;
+    if (availability && processorNode) {
+      const auto &reason = availability->at(record.id);
+      if (reason) recordedUnavailableReason = &*reason;
+    }
+    Node node = processorNode
+        ? restoredNode(restored.nodes, record, /*preserveId=*/true, /*graphNative=*/true, recordedUnavailableReason)
+        : Node(record.operation);
+    if (availability && processorNode && !recordedUnavailableReason &&
         (!node.processor || processorBackendName(node.processor->backend()) != record.backend ||
          node.processor->identifier() != record.identifier))
       throw std::runtime_error("Could not reconstruct working processor: " + record.id + " (" +
-                               record.backend + ": " + record.identifier + ")");
+                               record.backend + ": " + record.identifier + ")" +
+                               (node.unavailableReason.empty() ? "" : ": " + node.unavailableReason));
     node.id = NodeId{record.id};
     node.enabled = record.enabled;
     restored.nodes.push_back(std::move(node));
@@ -941,11 +947,13 @@ static void validateRestoredChoices(const Processor &processor, const PersistNod
 }
 
 static Node restoredNode(const std::vector<Node> &nodes, const PersistNode &persisted, bool preserveId,
-                         bool graphNative, bool keepMissing) {
+                         bool graphNative, const std::string *recordedUnavailableReason) {
   const std::string backend = persisted.backend.empty() ? "ofx" : persisted.backend;
   std::unique_ptr<Processor> processor;
-  if (keepMissing) {
+  std::string unavailableReason;
+  if (recordedUnavailableReason) {
     // Replay the recorded absence even if this backend has since become available.
+    unavailableReason = *recordedUnavailableReason;
   } else if (backend == "ofx") {
     const int index = findPluginIndex(persisted.identifier, graphNative ? std::string() : persisted.label);
     if (index >= 0) processor = OfxProcessor::create(index, [&](Processor &prepared) {
@@ -960,9 +968,10 @@ static Node restoredNode(const std::vector<Node> &nodes, const PersistNode &pers
   } else if (backend == "native" && persisted.identifier == NativeCstProcessor::kIdentifier) {
     processor = std::make_unique<NativeCstProcessor>();
   } else if (backend == "ctl") {
-    processor = CtlProcessor::create(persisted.identifier);
+    processor = CtlProcessor::create(persisted.identifier, &unavailableReason);
   }
   Node node = makeProcessorNode(nodes, std::move(processor), persisted.operation);
+  node.unavailableReason = std::move(unavailableReason);
   if (graphNative && preserveId) node.id = NodeId{persisted.id};
   else if (preserveId) node.id = restoredNodeId(nodes, persisted.id);
   node.enabled = persisted.enabled;

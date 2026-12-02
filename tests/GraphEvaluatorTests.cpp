@@ -4,6 +4,7 @@
 #include "GraphEvaluator.h"
 #include "GraphValidation.h"
 #include "NodeGraph.h"
+#include "RenderCancellationTestAccess.h"
 #include "RenderPipeline.h"
 #include "processors/NativeExposureProcessor.h"
 #include "processors/OfxProcessor.h"
@@ -15,14 +16,6 @@
 #include <functional>
 #include <limits>
 #include <stdexcept>
-
-// Borrow only a test-owned epoch; no worker or scheduler controls are exposed.
-class RenderCancellationTestAccess {
- public:
-  static RenderCancellation token(const std::atomic<int> &epoch, int expected) {
-    return RenderCancellation(epoch, expected);
-  }
-};
 
 #define CHECK(expression) do { \
   if (!(expression)) { \
