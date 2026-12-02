@@ -3516,14 +3516,7 @@ static int runSelfTestsImpl() {
     if (!asserting) return fail(("ctl runtime error script load: " + ctlError).c_str());
     Image assertionOut;
     const auto assertion = asserting->render(Image{{2.0f, 0.0f, 0.0f, 1.0f}, 1, 1}, assertionOut, {});
-    const std::string moduleLocation = "GainLib.ctl:3:";
-    const auto moduleStart = assertion.message.find(moduleLocation);
-    if (assertion.ok || assertion.message.find("CTL assertion failed") == std::string::npos ||
-        assertion.message.find("RuntimeAssert.ctl:") == std::string::npos ||
-        moduleStart == std::string::npos ||
-        assertion.message.find(moduleLocation, moduleStart + moduleLocation.size()) != std::string::npos ||
-        assertion.message.find_first_of("\r\n") != std::string::npos ||
-        assertion.message.find(ctlDir.string()) != std::string::npos)
+    if (assertion.ok || assertion.message != "RuntimeAssert.ctl: GainLib.ctl:3: CTL assertion failed.")
       return fail(("ctl runtime diagnostic: " + assertion.message).c_str());
 
     const fs::path badDefaultPath = ctlDir / "BadDefault.ctl";

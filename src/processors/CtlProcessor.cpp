@@ -74,10 +74,16 @@ bool isCaretLine(const std::string &line) {
   return line.find('^') != std::string::npos && line.find_first_not_of(" \t^") == std::string::npos;
 }
 
+void shortenCtlPath(std::string &line, const std::string &scriptDir) {
+  if (!scriptDir.empty() && line.size() > scriptDir.size() && line.compare(0, scriptDir.size(), scriptDir) == 0 &&
+      (line[scriptDir.size()] == '/' || line[scriptDir.size()] == '\\'))
+    line.erase(0, scriptDir.size() + 1);
+}
+
 // Reduces captured CTL output to its diagnostics ("Script.ctl:3: Syntax Error."),
 // dropping source echoes, caret markers and "(@errorN)" codes, and showing paths
 // in the script's directory by file name.
-std::string summarizeCtlMessages(const std::string &text, const std::string &scriptDir, bool keepInnermost = false) {
+std::string summarizeCtlMessages(const std::string &text, const std::string &scriptDir) {
   std::vector<std::string> lines;
   std::istringstream in(text);
   for (std::string line; std::getline(in, line);) lines.push_back(line);
@@ -95,27 +101,26 @@ std::string summarizeCtlMessages(const std::string &text, const std::string &scr
     line = trimmed(line);
     if (line.empty() || isCaretLine(line)) continue;
 
-    if (!scriptDir.empty() && line.size() > scriptDir.size() && line.compare(0, scriptDir.size(), scriptDir) == 0 &&
-        (line[scriptDir.size()] == '/' || line[scriptDir.size()] == '\\'))
-      line.erase(0, scriptDir.size() + 1);
-    // Nested interpreter calls can repeat a bare location on the error line.
-    if (!diagnostics.empty() && diagnostics.back().back() == ':' &&
-        line.compare(0, diagnostics.back().size() + 1, diagnostics.back() + " ") == 0)
-      diagnostics.pop_back();
+    shortenCtlPath(line, scriptDir);
     if (std::find(diagnostics.begin(), diagnostics.end(), line) == diagnostics.end()) diagnostics.push_back(line);
   }
 
   if (diagnostics.empty()) return {};
   constexpr size_t kShown = 3;
-  const size_t shown = std::min(kShown, diagnostics.size());
   std::string summary = diagnostics[0];
-  for (size_t i = 1; i < shown; ++i) {
-    // The interpreter can emit a source location on its own line.
-    const size_t index = keepInnermost ? diagnostics.size() - shown + i : i;
-    summary += (summary.back() == ':' ? " " : "; ") + diagnostics[index];
-  }
-  if (diagnostics.size() > shown) summary += " (+" + std::to_string(diagnostics.size() - shown) + " more)";
+  for (size_t i = 1; i < diagnostics.size() && i < kShown; ++i) summary += "; " + diagnostics[i];
+  if (diagnostics.size() > kShown) summary += " (+" + std::to_string(diagnostics.size() - kShown) + " more)";
   return summary;
+}
+
+// CTL prefixes runtime frames with "file:line:" and an optional message.
+size_t ctlLocationEnd(const std::string &line) {
+  for (size_t separator = line.find(':'); separator != std::string::npos; separator = line.find(':', separator + 1)) {
+    const size_t end = line.find_first_not_of("0123456789", separator + 1);
+    if (end != std::string::npos && end > separator + 1 && line[end] == ':' &&
+        (end + 1 == line.size() || line[end + 1] == ' ')) return end;
+  }
+  return std::string::npos;
 }
 
 std::string formatCtlRenderError(std::string text, const std::string &path) {
@@ -125,13 +130,29 @@ std::string formatCtlRenderError(std::string text, const std::string &path) {
   if (instructionLimit != std::string::npos)
     text.replace(instructionLimit, std::string::npos,
                  "CTL instruction limit exceeded. Check the script for a loop that may not terminate.");
-  // Runtime exceptions put the underlying error after the outer call sites.
+  // CTL prepends a frame as each call unwinds. Outer frames can report the
+  // wrong file, so keep the last location and the text that follows it.
+  std::istringstream in(text);
+  std::string location, message;
+  for (std::string line; std::getline(in, line);) {
+    line = trimmed(line);
+    if (line.empty()) continue;
+    const size_t end = ctlLocationEnd(line);
+    if (end != std::string::npos) {
+      location = line.substr(0, end + 1);
+      message = trimmed(line.substr(end + 1));
+    } else {
+      if (!message.empty()) message += ' ';
+      message += line;
+    }
+  }
+
   const fs::path script(path);
-  auto summary = summarizeCtlMessages(text, script.parent_path().string(), /*keepInnermost=*/true);
-  if (summary.empty()) summary = "Unknown CTL render error";
-  const std::string scriptLocation = script.filename().string() + ":";
-  if (summary.rfind(scriptLocation, 0) == 0) return summary;
-  return scriptLocation + " " + summary;
+  shortenCtlPath(location, script.parent_path().string());
+  std::string prefix = script.filename().string() + ":";
+  if (location.rfind(prefix, 0) == 0) prefix = location;
+  else if (!location.empty()) prefix += " " + location;
+  return prefix + " " + (message.empty() ? "Unknown CTL render error" : message);
 }
 
 bool validVaryingFloat(const Ctl::FunctionArgPtr &arg) {

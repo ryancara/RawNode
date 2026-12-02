@@ -934,6 +934,11 @@ condition for Step 9, with the performance checkpoint immediately before the
 audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)
 are a separate planned milestone with native cross-platform validation.
 
+Pinned CTL 1.5.5 can leak a small allocation when an out-of-range array access
+makes the `SimdReg` constructor throw after allocating `_offsets`. Revisit this
+upstream limitation when updating CTL.
+[CTL implementation](https://github.com/aces-aswf/CTL/blob/ctl-1.5.5/lib/IlmCtlSimd/CtlSimdReg.cpp#L97-L151)
+
 ### Graph/List baseline
 
 - The visual Graph/List foundation (#79), contextual Inspector/workspace (#80)

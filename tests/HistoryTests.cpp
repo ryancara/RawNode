@@ -353,6 +353,16 @@ bool reconstructionAndFailure() {
   write(script, ctl);
   CHECK(app.history.redo(app) && findNode(app, id)->isMissingProcessor());
   CHECK(findNode(app, id)->unavailableReason == "CTL file not found");
+
+  // Restoring the same grade with a different failure changes only the
+  // live diagnostic, so there is no additional history entry.
+  const auto missingSize = app.history.size(), missingCursor = app.history.cursor();
+  write(script, "import \"RawNodeHistoryMissingModule\";\n" + ctl);
+  CHECK(applyGrade(app, grade) && findNode(app, id)->isMissingProcessor());
+  CHECK(findNode(app, id)->unavailableReason.find("RawNodeHistoryMissingModule") != std::string::npos);
+  CHECK(app.history.size() == missingSize && app.history.cursor() == missingCursor);
+
+  write(script, ctl);
   CHECK(applyGrade(app, grade) && findNode(app, id)->processor && findNode(app, id)->unavailableReason.empty());
   CHECK(bytes(inputSidecarPath(path)) == sidecar);
   return true;

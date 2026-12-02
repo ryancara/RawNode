@@ -35,6 +35,8 @@ static void drawProcessorParameters(App &app) {
     ImGui::TextDisabled(node->operation == NodeOperation::ImageProcessor
         ? "Processor unavailable. Its saved state is preserved and the node is bypassed."
         : "Radial Mask unavailable. Its saved state is preserved.");
+    if (node->storedBackend == "ctl" && !node->storedIdentifier.empty())
+      ImGui::TextWrapped("%s", node->storedIdentifier.c_str());
     if (!node->unavailableReason.empty()) ImGui::TextWrapped("%s", node->unavailableReason.c_str());
     ImGui::PopID();
     return;
