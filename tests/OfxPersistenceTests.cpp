@@ -1269,7 +1269,7 @@ bool failedSyncPreservesCaptures(SyncPlugin &plugin) {
   const auto validClipboard = ui.clipboard;
   PersistGrade grade; CHECK(captureGrade(app, grade));
   document_detail::GradeSnapshot history; CHECK(document_detail::captureGradeSnapshot(app, history));
-  const auto availability = history.workingProcessors;
+  const auto availability = history.processorAvailability;
   std::string original, error; CHECK(encodeTransferPayload(grade, original, error));
   auto &state = privateState(effect(node));
   for (const auto status : {kOfxStatFailed, kOfxStatErrFatal}) {
@@ -1288,7 +1288,7 @@ bool failedSyncPreservesCaptures(SyncPlugin &plugin) {
     CHECK(!copySelectedNode(app) && ui.clipboard == validClipboard);
     CHECK(!captureGrade(app, grade));
     CHECK(!document_detail::captureGradeSnapshot(app, history));
-    CHECK(history.workingProcessors == availability);
+    CHECK(history.processorAvailability == availability);
     std::string historyAfter; CHECK(encodeTransferPayload(history.grade, historyAfter, error) && historyAfter == original);
     std::string after; CHECK(encodeTransferPayload(grade, after, error) && after == original);
     PersistFragment fragment; fragment.positions["untouched"] = {1, 2};

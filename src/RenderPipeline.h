@@ -4,6 +4,7 @@
 #include "processors/Processor.h"
 
 // Compatibility for existing direct pixel tests; delegates to evaluateGraph.
+// The caller owns graph and processor execution exclusion for the call.
 // Production preview/export consume typed EvaluationResult directly.
 ProcessorResult renderChain(App &app, const Image &src, Image &out,
                             const RenderCancellation &cancellation = {});

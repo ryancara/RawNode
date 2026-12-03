@@ -3125,7 +3125,10 @@ static int runSelfTestsImpl() {
 
     {
       std::ofstream lib(libPath.string(), std::ios::binary);
-      lib << "float applyGain(float x, float gain) { return x * gain; }\n";
+      lib << "float applyGain(float x, float gain) { return x * gain; }\n"
+             "void checkInput(varying float value) {\n"
+             "  assert(value < 1.0);\n"
+             "}\n";
       if (!lib.good()) return fail("ctl library test write");
     }
     {
@@ -3426,7 +3429,10 @@ static int runSelfTestsImpl() {
         return fail("OFX/CTL mixed alpha");
     }
 
-    fs::remove(scriptPath);
+    PersistGrade ctlGrade;
+    if (!captureGrade(ctlApp, ctlGrade)) return fail("ctl grade diagnostic setup");
+    const auto parkedScript = ctlDir / "DoubleRGB.parked";
+    fs::rename(scriptPath, parkedScript);
     App ctlMissing;
     applyChain(ctlMissing, ctlSaved);
     if (ctlMissing.nodes.size() != 2 || ctlMissing.nodes[1].processor ||
@@ -3460,6 +3466,59 @@ static int runSelfTestsImpl() {
     if (CtlProcessor::create(badImportPath.string(), &ctlError) ||
         ctlError.find("Cannot find CTL module \"NoSuchModule\"") == std::string::npos)
       return fail(("ctl import error message: " + ctlError).c_str());
+
+    // Production grade replacement keeps a failed node's opaque state and
+    // publishes a pass-through with the same diagnostic the Inspector receives.
+    ctlGrade.graph.nodes.back().paramsJson["opaque"] = R"({"mode":[1,true]})";
+    const auto source = std::make_shared<Image>(src);
+    const std::pair<fs::path, std::string> failures[] = {
+        {scriptPath, "CTL file not found"},
+        {badSyntaxPath, "BadSyntax.ctl:1: "},
+        {badImportPath, "Cannot find CTL module \"NoSuchModule\""},
+    };
+    for (const auto &[path, reason] : failures) {
+      auto incoming = ctlGrade;
+      incoming.graph.nodes.back().identifier = path.string();
+      if (!applyGrade(ctlMissing, incoming)) return fail("ctl unavailable grade restore");
+      const auto &node = ctlMissing.nodes.back();
+      if (node.processor || node.unavailableReason.find(reason) == std::string::npos ||
+          node.preservedParamsJson != incoming.graph.nodes.back().paramsJson)
+        return fail(("ctl restored diagnostic/state: " + node.unavailableReason).c_str());
+      const auto result = evaluateGraph({ctlMissing.nodes, ctlMissing.primarySource, ctlMissing.documentOutput},
+          ctlMissing.documentOutput, {EvaluationPurpose::Preview, src.w, src.h, src.w, src.h}, source);
+      if (result.state != EvaluationState::Available || std::get<ImageValue>(result.value) != source ||
+          result.diagnostics.size() != 1 || result.diagnostics[0].level != DiagnosticLevel::Warning ||
+          result.diagnostics[0].message.find(node.unavailableReason) == std::string::npos)
+        return fail("ctl unavailable warning and pass-through");
+      PersistGrade recaptured;
+      std::string before, after, error;
+      if (!captureGrade(ctlMissing, recaptured) ||
+          !encodeTransferPayload(incoming, before, error) ||
+          !encodeTransferPayload(recaptured, after, error) || before != after)
+        return fail("ctl unavailable state persistence");
+    }
+    fs::rename(parkedScript, scriptPath);
+    if (!applyGrade(ctlMissing, ctlGrade) || !ctlMissing.nodes.back().processor ||
+        !ctlMissing.nodes.back().unavailableReason.empty())
+      return fail("ctl successful restoration clears diagnostic");
+
+    const auto runtimePath = ctlDir / "RuntimeAssert.ctl";
+    {
+      std::ofstream script(runtimePath, std::ios::binary);
+      script << "import \"GainLib\";\n"
+                "void main(varying float rIn, varying float gIn, varying float bIn,\n"
+                "          output varying float rOut, output varying float gOut, output varying float bOut) {\n"
+                "  checkInput(rIn); rOut = rIn; gOut = gIn; bOut = bIn;\n"
+                "}\n";
+      if (!script.good()) return fail("ctl runtime error script write");
+    }
+    auto asserting = CtlProcessor::create(runtimePath.string(), &ctlError);
+    if (!asserting) return fail(("ctl runtime error script load: " + ctlError).c_str());
+    Image assertionOut;
+    const auto assertion = asserting->render(Image{{2.0f, 0.0f, 0.0f, 1.0f}, 1, 1}, assertionOut, {});
+    if (assertion.ok || assertion.message != "RuntimeAssert.ctl: GainLib.ctl:3: CTL assertion failed.")
+      return fail(("ctl runtime diagnostic: " + assertion.message).c_str());
+
     const fs::path badDefaultPath = ctlDir / "BadDefault.ctl";
     {
       std::ofstream badDefault(badDefaultPath, std::ios::binary);
@@ -3474,6 +3533,8 @@ static int runSelfTestsImpl() {
     fs::remove(badDefaultPath);
     fs::remove(badSyntaxPath);
     fs::remove(badImportPath);
+    fs::remove(runtimePath);
+    fs::remove(scriptPath);
 
     fs::remove(libPath);
     fs::remove(ctlDir);
@@ -3921,9 +3982,9 @@ static int runSelfTestsImpl() {
       return loaded ? std::string("<loaded>") : error;
     };
     const auto contains = [](const std::string &text, const char *part) { return text.find(part) != std::string::npos; };
-    const std::string artRgb =
-        "varying float r, varying float g, varying float b, "
-        "output varying float ro, output varying float go, output varying float bo";
+    const std::string artInputs = "varying float r, varying float g, varying float b, ";
+    const std::string artOutputs = "output varying float ro, output varying float go, output varying float bo";
+    const std::string artRgb = artInputs + artOutputs;
     {
       // A script defining both entry points uses standard main().
       const fs::path bothPath = artDir / "Both.ctl";
@@ -3955,9 +4016,30 @@ static int runSelfTestsImpl() {
     if (!contains(artLoadError("Curve.ctl", "void ART_main(" + artRgb + ", float curve[4]) { ro = r * curve[0]; go = g; bo = b; }\n"),
                   "is a curve (float array); ART curve parameters are not supported yet"))
       return fail("ART curve parameter error");
-    if (!contains(artLoadError("VaryingParam.ctl", "void ART_main(" + artRgb + ", varying float k) { ro = r * k; go = g; bo = b; }\n"),
-                  "must be uniform, not varying"))
+    if (!contains(artLoadError("HueSat.ctl", "void ART_main(" + artRgb + ", float tint[2]) { ro = r; go = g; bo = b; }\n"),
+                  "tint is a hue/saturation parameter"))
+      return fail("ART hue/saturation parameter error");
+    if (!contains(artLoadError("ImplicitGuide.ctl", "void ART_main(" + artInputs +
+                              "varying float smoothed, " + artOutputs + ") { ro = smoothed; go = g; bo = b; }\n"),
+                  "ART spatial guides are not supported (input smoothed)"))
+      return fail("ART implicit spatial guide error");
+    if (!contains(artLoadError("ExplicitGuides.ctl", "// @ART-guides: [\"Y\", \"C\"]\nvoid ART_main(" + artInputs +
+                              "varying float luminance, varying float chroma, " + artOutputs +
+                              ") { ro = luminance; go = g + chroma; bo = b; }\n"),
+                  "ART spatial guides are not supported (input luminance)"))
+      return fail("ART explicit spatial guide error");
+    if (!contains(artLoadError("VaryingParam.ctl", "void ART_main(" + artRgb +
+                              ", float gain, varying float k) { ro = r * k; go = g; bo = b; }\n"),
+                  "parameter k must be uniform, not varying"))
       return fail("ART varying parameter error");
+    if (!contains(artLoadError("IntArray.ctl", "void ART_main(" + artRgb + ", int values[2]) { ro = r; go = g; bo = b; }\n"),
+                  "parameter values is an array") ||
+        !contains(artLoadError("StandardArray.ctl",
+                              "void main(varying float rIn, varying float gIn, varying float bIn, "
+                              "output varying float rOut, output varying float gOut, output varying float bOut, "
+                              "float values[2]) { rOut = rIn; gOut = gIn; bOut = bIn; }\n"),
+                  "Unsupported required CTL input parameter: values"))
+      return fail("generic unsupported CTL arrays");
     if (!contains(artLoadError("UnknownMeta.ctl", "// @ART-param: [\"nope\", \"Nope\", 0.0, 1.0, 0.5]\n"
                                                   "void ART_main(" + artRgb + ") { ro = r; go = g; bo = b; }\n"),
                   "@ART-param refers to unknown ART_main parameter nope"))

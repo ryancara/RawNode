@@ -33,6 +33,14 @@ std::string gradeKey(const PersistGrade &grade) {
   if (!encodeGraphFile(file, key, error)) throw std::runtime_error(error);
   return key;
 }
+
+bool sameProcessorAvailability(const document_detail::ProcessorAvailability &a,
+                               const document_detail::ProcessorAvailability &b) {
+  // A change to the diagnostic alone is not an edit.
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto &left, const auto &right) {
+    return left.first == right.first && left.second.has_value() == right.second.has_value();
+  });
+}
 }
 
 size_t GradeHistory::snapshotBytes(const document_detail::GradeSnapshot &snapshot) {
@@ -49,7 +57,9 @@ size_t GradeHistory::snapshotBytes(const document_detail::GradeSnapshot &snapsho
     bytes += mapBytes(node.groupOpen, [](const auto &entry) { return stringBytes(entry.first); });
   }
   bytes += mapBytes(grade.positions, [](const auto &entry) { return stringBytes(entry.first); });
-  bytes += mapBytes(snapshot.workingProcessors, [](const auto &entry) { return stringBytes(entry.first); });
+  bytes += mapBytes(snapshot.processorAvailability, [](const auto &entry) {
+    return stringBytes(entry.first) + (entry.second ? stringBytes(*entry.second) : 0);
+  });
   return bytes;
 }
 
@@ -68,7 +78,8 @@ bool GradeHistory::reset(App &app, const document_detail::DocumentMutation *muta
 }
 
 void GradeHistory::recordSnapshot(document_detail::GradeSnapshot captured) {
-  if (!entries_.empty() && captured.workingProcessors == entries_[cursor_].snapshot.workingProcessors &&
+  if (!entries_.empty() && sameProcessorAvailability(captured.processorAvailability,
+                                                     entries_[cursor_].snapshot.processorAvailability) &&
       gradeKey(captured.grade) == gradeKey(entries_[cursor_].snapshot.grade)) {
     pending_ = Pending::None;
     return;

@@ -1630,8 +1630,8 @@ bool historyNativeCtlAndMissing() {
   app.nodePositions = {{native.value, {-12.5, 8.25}}, {ctl.value, {123, -42}}};
   document_detail::GradeSnapshot snapshot;
   CHECK(document_detail::captureGradeSnapshot(app, snapshot));
-  CHECK(snapshot.workingProcessors.size() == 3 && snapshot.workingProcessors.at(native.value) &&
-        snapshot.workingProcessors.at(ctl.value) && !snapshot.workingProcessors.at("missing"));
+  CHECK(snapshot.processorAvailability.size() == 3 && !snapshot.processorAvailability.at(native.value) &&
+        !snapshot.processorAvailability.at(ctl.value) && snapshot.processorAvailability.at("missing").has_value());
   // Storage order is deliberately unrelated to dependency order.
   std::reverse(snapshot.grade.graph.nodes.begin(), snapshot.grade.graph.nodes.end());
   CHECK(setNodeParameterValue(app, native, "exposure", -1.0));
@@ -1681,7 +1681,7 @@ bool historyNativeCtlAndMissing() {
   CHECK(findNode(app, native)->processor.get() == liveNative && findNode(app, ctl)->processor.get() == liveCtl);
   CHECK(app.selectedNodeId() == native && app.nodePositions.at(native.value).x == -12.5);
   // Availability must be complete; malformed internal snapshots fail closed.
-  auto incomplete = snapshot; incomplete.workingProcessors.erase(ctl.value);
+  auto incomplete = snapshot; incomplete.processorAvailability.erase(ctl.value);
   CHECK(!document_detail::restoreGradeSnapshot(app, incomplete));
   CHECK(findNode(app, ctl)->processor.get() == liveCtl);
   // Native identity unavailable: normal grade replacement may preserve a missing

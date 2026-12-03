@@ -74,22 +74,26 @@ bool setOutputEncoding(App &app, ColorEncoding encoding) {
   return true;
 }
 
-static bool captureGradeState(App &app, PersistGrade &grade, std::map<std::string, bool> *workingProcessors) {
+static bool captureGradeState(App &app, PersistGrade &grade, document_detail::ProcessorAvailability *availability) {
   if (!requireEditableGraph(app)) return false;
   try {
     PersistGrade captured;
     captured.graph = captureGraph({app.nodes, app.primarySource, app.documentOutput});
     captured.color = captureGradeColor(app);
     captured.positions = app.nodePositions;
-    std::map<std::string, bool> availability;
-    if (workingProcessors) for (const auto &node : app.nodes)
-      if (isProcessorOperation(node.operation))
-        availability.emplace(node.id.value, bool(node.processor));
+    document_detail::ProcessorAvailability capturedAvailability;
+    if (availability) {
+      for (const auto &node : app.nodes) {
+        if (!isProcessorOperation(node.operation)) continue;
+        auto &reason = capturedAvailability[node.id.value];
+        if (!node.processor) reason = node.unavailableReason;
+      }
+    }
     std::string json, error;
     PersistFile file; file.grade = captured;
     if (!encodeGraphFile(file, json, error) || !decodeGraphFile(json, file, error)) throw std::runtime_error(error);
     grade = std::move(*file.grade);
-    if (workingProcessors) workingProcessors->swap(availability);
+    if (availability) availability->swap(capturedAvailability);
     return true;
   } catch (const std::exception &failure) {
     app.setStatus("Could not capture grade: " + std::string(failure.what()));
@@ -107,14 +111,14 @@ bool document_detail::captureGradeSnapshot(App &app, GradeSnapshot &snapshot, co
   DocumentMutation::assertControlThread(app);
   if (mutation) {
     assert(mutation->owns(app));
-    return captureGradeState(app, snapshot.grade, &snapshot.workingProcessors);
+    return captureGradeState(app, snapshot.grade, &snapshot.processorAvailability);
   }
   if (!app.renderer.canCaptureSnapshot()) {
     app.setStatus("Cannot capture history during export, document mutation or protection");
     return false;
   }
   DocumentMutation owned(app);
-  return captureGradeState(app, snapshot.grade, &snapshot.workingProcessors);
+  return captureGradeState(app, snapshot.grade, &snapshot.processorAvailability);
 }
 
 bool captureNodeFragment(App &app, const std::vector<NodeId> &ids, PersistFragment &fragment,
@@ -181,7 +185,7 @@ static bool sameNodeIdentity(const Node &a, const Node &b) {
 
 static bool applyGradeState(App &app, const PersistGrade &incoming,
                             const document_detail::ActionTestOptions &options,
-                            const std::map<std::string, bool> *workingProcessors) {
+                            const document_detail::ProcessorAvailability *availability) {
   if (!requireEditableGraph(app)) return false;
   document_detail::DocumentMutation::assertControlThread(app);
   try {
@@ -199,12 +203,12 @@ static bool applyGradeState(App &app, const PersistGrade &incoming,
     // Malformed/deep input is refused without interrupting preview/export.
     // Backend construction still requires the existing execution exclusion.
     document_detail::DocumentMutation mutation(app);
-    auto restored = document_detail::restoreGraph(grade.graph, workingProcessors);
+    auto restored = document_detail::restoreGraph(grade.graph, availability);
     // View state belongs to the logical node, not just its potentially reused ID.
     // Stage expansion copies and reset decisions before any graph publication.
     bool clearSelection = false;
     bool changedNodeIdentity = false;
-    if (workingProcessors) {
+    if (availability) {
       const auto selection = app.selectedNodeId();
       clearSelection = selection.has_value();
       for (auto &node : restored.nodes) {
@@ -248,7 +252,7 @@ static bool applyGradeState(App &app, const PersistGrade &incoming,
       app.photoRawWorkingEncoding = raw;
       if (reloadRaw) app.inputEncoding = detected;
     }
-    if (!workingProcessors) {
+    if (!availability) {
       selectNode(app, std::nullopt);
       app.paramFilter[0] = '\0';
       app.renderer.resetInspection();
@@ -259,7 +263,7 @@ static bool applyGradeState(App &app, const PersistGrade &incoming,
     // DocumentMutation already clears an invalid inspected endpoint and keeps
     // a valid one when scheduling the completed graph.
     mutation.changed();
-    if (!workingProcessors) app.history.recordCompletedEdit(app, &mutation);
+    if (!availability) app.history.recordCompletedEdit(app, &mutation);
     return true;
   } catch (const std::exception &failure) {
     app.setStatus("Could not apply full grade: " + std::string(failure.what()));
@@ -275,7 +279,7 @@ bool document_detail::restoreGradeSnapshot(App &app, const GradeSnapshot &snapsh
   // History replay is unavailable during export; ordinary replacement retains
   // its existing drain-and-replace behaviour. Both use the same staged path.
   if (!app.renderer.canEditParameters()) return false;
-  return applyGradeState(app, snapshot.grade, options, &snapshot.workingProcessors);
+  return applyGradeState(app, snapshot.grade, options, &snapshot.processorAvailability);
 }
 
 bool applyGrade(App &app, const PersistGrade &grade) {

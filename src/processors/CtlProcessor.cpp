@@ -74,6 +74,12 @@ bool isCaretLine(const std::string &line) {
   return line.find('^') != std::string::npos && line.find_first_not_of(" \t^") == std::string::npos;
 }
 
+void shortenCtlPath(std::string &line, const std::string &scriptDir) {
+  if (!scriptDir.empty() && line.size() > scriptDir.size() && line.compare(0, scriptDir.size(), scriptDir) == 0 &&
+      (line[scriptDir.size()] == '/' || line[scriptDir.size()] == '\\'))
+    line.erase(0, scriptDir.size() + 1);
+}
+
 // Reduces captured CTL output to its diagnostics ("Script.ctl:3: Syntax Error."),
 // dropping source echoes, caret markers and "(@errorN)" codes, and showing paths
 // in the script's directory by file name.
@@ -95,9 +101,7 @@ std::string summarizeCtlMessages(const std::string &text, const std::string &scr
     line = trimmed(line);
     if (line.empty() || isCaretLine(line)) continue;
 
-    if (!scriptDir.empty() && line.size() > scriptDir.size() && line.compare(0, scriptDir.size(), scriptDir) == 0 &&
-        (line[scriptDir.size()] == '/' || line[scriptDir.size()] == '\\'))
-      line.erase(0, scriptDir.size() + 1);
+    shortenCtlPath(line, scriptDir);
     if (std::find(diagnostics.begin(), diagnostics.end(), line) == diagnostics.end()) diagnostics.push_back(line);
   }
 
@@ -107,6 +111,48 @@ std::string summarizeCtlMessages(const std::string &text, const std::string &scr
   for (size_t i = 1; i < diagnostics.size() && i < kShown; ++i) summary += "; " + diagnostics[i];
   if (diagnostics.size() > kShown) summary += " (+" + std::to_string(diagnostics.size() - kShown) + " more)";
   return summary;
+}
+
+// CTL prefixes runtime frames with "file:line:" and an optional message.
+size_t ctlLocationEnd(const std::string &line) {
+  for (size_t separator = line.find(':'); separator != std::string::npos; separator = line.find(':', separator + 1)) {
+    const size_t end = line.find_first_not_of("0123456789", separator + 1);
+    if (end != std::string::npos && end > separator + 1 && line[end] == ':' &&
+        (end + 1 == line.size() || line[end + 1] == ' ')) return end;
+  }
+  return std::string::npos;
+}
+
+std::string formatCtlRenderError(std::string text, const std::string &path) {
+  // CTL's instruction dispatch rethrows Iex::BaseExc by value, so the
+  // MaxInstExc type is lost. The pinned runtime leaves this marker in what().
+  const size_t instructionLimit = text.find("Exception Ctl::MaxInstExc thrown");
+  if (instructionLimit != std::string::npos)
+    text.replace(instructionLimit, std::string::npos,
+                 "CTL instruction limit exceeded. Check the script for a loop that may not terminate.");
+  // CTL prepends a frame as each call unwinds. Outer frames can report the
+  // wrong file, so keep the last location and the text that follows it.
+  std::istringstream in(text);
+  std::string location, message;
+  for (std::string line; std::getline(in, line);) {
+    line = trimmed(line);
+    if (line.empty()) continue;
+    const size_t end = ctlLocationEnd(line);
+    if (end != std::string::npos) {
+      location = line.substr(0, end + 1);
+      message = trimmed(line.substr(end + 1));
+    } else {
+      if (!message.empty()) message += ' ';
+      message += line;
+    }
+  }
+
+  const fs::path script(path);
+  shortenCtlPath(location, script.parent_path().string());
+  std::string prefix = script.filename().string() + ":";
+  if (location.rfind(prefix, 0) == 0) prefix = location;
+  else if (!location.empty()) prefix += " " + location;
+  return prefix + " " + (message.empty() ? "Unknown CTL render error" : message);
 }
 
 bool validVaryingFloat(const Ctl::FunctionArgPtr &arg) {
@@ -642,15 +688,11 @@ struct CtlProcessor::Impl {
   bool artDialect = false;
   std::string artLabel;
 
-  // Two locks, never held together:
-  // - parameterMutex guards parameterValues, the UI-facing state (parallel to
-  //   exposedParameters). It is held only briefly, so parameter reads and edits
-  //   never wait for a CTL render.
-  // - renderMutex guards the interpreter and its argument registers for the
-  //   whole of a render.
+  // Render execution owns the interpreter and argument registers exclusively.
+  // Parameter reads and edits use the UI-facing values below and can overlap
+  // preview. Each render takes a short lock to snapshot them.
   std::mutex parameterMutex;
   std::vector<ParameterValue> parameterValues;
-  std::mutex renderMutex;
 
   static ParameterType exposedParameterType(const Ctl::FunctionArgPtr &arg) {
     if (!arg.refcount() || arg->isVarying()) return ParameterType::Unsupported;
@@ -851,8 +893,8 @@ struct CtlProcessor::Impl {
 
     if (artDialect) {
       // ART defines the first three inputs positionally as varying float RGB
-      // channels, followed by script-defined parameters, and requires exactly
-      // three varying float RGB outputs.
+      // channels, then optional spatial guides and script-defined parameters.
+      // It requires exactly three varying float RGB outputs.
       if (function->numInputArgs() < 3)
         throw ContractError("ART_main() must take three varying float RGB inputs");
       if (function->numOutputArgs() != 3)
@@ -882,12 +924,20 @@ struct CtlProcessor::Impl {
         const std::string &name = arg->name();
         const ParameterType type = exposedParameterType(arg);
         if (type == ParameterType::Unsupported) {
+          // ART reserves leading varying float inputs after RGB for guides,
+          // including a single implicit luminance guide without @ART-guides.
+          if (i == 3 && validVaryingFloat(arg) && metadata.count(name) == 0)
+            throw ContractError("ART spatial guides are not supported (input " + name + ")");
           if (arg->isVarying())
             throw ContractError("ART CTL parameter " + name + " must be uniform, not varying");
           const Ctl::ArrayTypePtr array = arg->type().cast<Ctl::ArrayType>();
-          if (array.refcount() != 0 && array->elementType().cast<Ctl::FloatType>().refcount() != 0)
+          if (array.refcount() != 0 && array->elementType().cast<Ctl::FloatType>().refcount() != 0) {
+            if (array->size() == 2)
+              throw ContractError("ART CTL parameter " + name + " is a hue/saturation parameter (two floats); "
+                                  "ART hue/saturation parameters are not supported yet");
             throw ContractError("ART CTL parameter " + name +
                                 " is a curve (float array); ART curve parameters are not supported yet");
+          }
           if (array.refcount() != 0)
             throw ContractError("ART CTL parameter " + name + " is an array; array parameters are not supported");
           throw ContractError("ART CTL parameter " + name +
@@ -1211,7 +1261,7 @@ void CtlProcessor::setRenderSize(int width, int height) {
 }
 
 ProcessorResult CtlProcessor::render(const Image &input, Image &output, const RenderCancellation &cancellation) {
-  (void)cancellation;
+  if (cancellation.cancelled()) return ProcessorResult::success(); // Evaluator discards cancelled work.
   if (!impl_) return ProcessorResult::failure(-1, "Invalid CTL processor");
 
   std::vector<ParameterValue> values;
@@ -1220,7 +1270,6 @@ ProcessorResult CtlProcessor::render(const Image &input, Image &output, const Re
     values = impl_->parameterValues;
   }
 
-  std::lock_guard<std::mutex> lock(impl_->renderMutex);
   try {
     // One snapshot per render keeps every chunk of the frame consistent. CTL
     // rejects assignments to input parameters, so the script cannot change
@@ -1235,6 +1284,7 @@ ProcessorResult CtlProcessor::render(const Image &input, Image &output, const Re
     const size_t pixels = (size_t)input.w * input.h;
     size_t offset = 0;
     while (offset < pixels) {
+      if (cancellation.cancelled()) return ProcessorResult::success();
       const size_t count = std::min(impl_->interpreter.maxSamples(), pixels - offset);
 
       float *rIn = reinterpret_cast<float *>(impl_->rIn->data());
@@ -1272,8 +1322,8 @@ ProcessorResult CtlProcessor::render(const Image &input, Image &output, const Re
 
     return ProcessorResult::success();
   } catch (const std::exception &e) {
-    return ProcessorResult::failure(-1, e.what());
+    return ProcessorResult::failure(-1, formatCtlRenderError(e.what(), path_));
   } catch (...) {
-    return ProcessorResult::failure(-1, "Unknown CTL render error");
+    return ProcessorResult::failure(-1, formatCtlRenderError({}, path_));
   }
 }
