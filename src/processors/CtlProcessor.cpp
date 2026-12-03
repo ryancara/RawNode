@@ -194,6 +194,13 @@ struct ArtMetadata {
   std::vector<ArtPresetDefinition> presets;
 };
 
+// Each ART metadata line contains a tag and a JSON payload.
+//   @ART-label: "Display name"
+//   @ART-param: ["parameter", "Label", ...]
+//   @ART-preset: ["key", "Label", {"parameter": 1.0}]
+// Labels require a // prefix. The prefix is optional for parameters and presets.
+// Malformed parameters and presets reject the script. Invalid labels are skipped
+// and the first valid label wins, even if empty.
 ArtMetadata readArtMetadata(const std::string &path, const std::string &file) {
   using persist_json::Type;
   constexpr char whitespace[] = " \t\r\n\f\v";
@@ -212,7 +219,6 @@ ArtMetadata readArtMetadata(const std::string &path, const std::string &file) {
     const size_t colon = line.find(':', pos);
     if (colon == std::string::npos) continue;
     const std::string_view tag(line.data() + pos, colon - pos);
-    // Labels require a comment and the first valid label wins, even if empty.
     const bool label = tag == "@ART-label" && comment && !metadata.label;
     if (!label && tag != "@ART-param" && tag != "@ART-preset") continue;
 
@@ -230,6 +236,7 @@ ArtMetadata readArtMetadata(const std::string &path, const std::string &file) {
 
     const std::string where = file + ":" + std::to_string(number) + ": ";
     const std::string invalid = where + "invalid " + std::string(tag) + " definition";
+    // The reader's byte offset is relative to the trimmed JSON payload.
     if (!parsed) throw ContractError(invalid + ": " + error);
     auto &items = root.array;
     if (root.type != Type::Array || items.size() < 2 || items[0].type != Type::String)
@@ -785,11 +792,11 @@ std::unique_ptr<CtlProcessor> CtlProcessor::create(const std::string &path, std:
 
   try {
     auto impl = std::make_unique<Impl>();
-    std::string name = impl->load(canonical);
-    if (name.empty()) name = fs::path(canonical).stem().string();
-    if (name.empty()) name = "CTL";
+    std::string artLabel = impl->load(canonical);
+    if (artLabel.empty()) artLabel = fs::path(canonical).stem().string();
+    if (artLabel.empty()) artLabel = "CTL";
     return std::unique_ptr<CtlProcessor>(
-        new CtlProcessor(canonical, std::move(name), std::move(impl)));
+        new CtlProcessor(canonical, std::move(artLabel), std::move(impl)));
   } catch (const ContractError &e) {
     if (error) *error = e.what();
     return nullptr;

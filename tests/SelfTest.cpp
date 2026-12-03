@@ -3617,9 +3617,9 @@ static int runSelfTestsImpl() {
     if (!renderChain(artRestored, src, artRestoredOut, {}).ok || artRestoredOut.px != artOut.px)
       return fail("ART CTL restored render");
 
-    // @ART-param metadata supplies defaults with ART's documented precedence:
-    // metadata default, then the CTL default, then zero. Each layer is used by
-    // one parameter here, and gain's metadata default must beat its CTL one.
+    // ART defaults come from metadata, then the CTL signature, then zero or
+    // false. Gain's metadata wins over its signature. A null boolean default
+    // lets processImage use its signature default and bypass fall back to false.
     const fs::path artMetaPath = artDir / "ArtMeta.ctl";
     {
       std::ofstream script(artMetaPath.string(), std::ios::binary);
@@ -3633,17 +3633,20 @@ static int runSelfTestsImpl() {
           "// @ART-param: [\"mode\", \"$CTL_MODE;Mode\", [[\"$CTL_ALL;All\", 0], [\"$CTL_RED_ONLY;Red only\", 3]], 3, \"$CTL_TONE;Tone\"]\n"
           "// @ART-param: [\"bias\", \"Bias\", -1.0, 1.0]\n"
           "// @ART-param: [\"steps\", \"Steps\", 0, 10]\n"
+          "// @ART-param: [\"processImage\", \"Process image\", null]\n"
+          "// @ART-param: [\"bypass\", \"Bypass\", null]\n"
           "// @ART-preset: [\"disabled\", \"Disabled\", {\"enabled\": false}]\n"
           "// @ART-preset: [\"gainOnly\", \"Gain only\", {\"gain\": 2.0}]\n"
           "// @ART-preset: [\"empty\", \"Empty\", {}]\n"
           "void ART_main(\n"
           "  varying float r, varying float g, varying float b,\n"
           "  output varying float ro, output varying float go, output varying float bo,\n"
-          "  int mode, bool enabled, float bias, float gain = 9.0, int steps = 4)\n"
+          "  int offset, int mode, bool enabled, float bias, bool bypass,\n"
+          "  float gain = 9.0, int steps = 4, bool processImage = true)\n"
           "{\n"
-          "  if (!enabled) { ro = r; go = g; bo = b; }\n"
+          "  if (!enabled || bypass || !processImage) { ro = r; go = g; bo = b; }\n"
           "  else {\n"
-          "    ro = r * gain + bias; go = g * gain; bo = b * steps / 4.0;\n"
+          "    ro = r * gain + bias + offset; go = g * gain; bo = b * steps / 4.0;\n"
           "    if (mode == 3) go = g;\n"
           "  }\n"
           "}\n";
@@ -3686,17 +3689,24 @@ static int runSelfTestsImpl() {
         } else if (param.id == "steps") {
           ok = ok && param.hasRange && param.min == 0.0 && param.max == 10.0 && param.step == 1.0 &&
                std::get<int>(param.defaultValue) == 4;
+        } else if (param.id == "processImage" || param.id == "bypass") {
+          const ParameterValue expected = param.id == "processImage";
+          ok = ok && param.type == ParameterType::Boolean &&
+               param.defaultValue == expected && param.value == expected;
+        } else if (param.id == "offset") {
+          ok = ok && param.type == ParameterType::Integer && !param.hasRange && param.defaultValue == ParameterValue(0);
         } else {
           ok = false;
         }
       }
-      if (!ok || seen != 5 || groups != 1) return fail("ART @ART-param presentation metadata");
+      if (!ok || seen != 8 || groups != 1) return fail("ART @ART-param presentation metadata");
 
-      // Controls follow @ART-param line order (not ART_main argument order),
-      // and a group appears where its first member does, as in ART's panel.
+      // Tagged controls follow metadata line order, including the group at its
+      // first member. The metadata-free offset comes last despite its signature position.
       std::vector<std::string> order;
       for (const ProcessorParameter &param : artMeta.nodes[1].processor->parameters()) order.push_back(param.id);
-      if (order != std::vector<std::string>({artPresetId, "enabled", toneGroup, "gain", "mode", "bias", "steps"}))
+      if (order != std::vector<std::string>({artPresetId, "enabled", toneGroup, "gain", "mode", "bias", "steps",
+                                            "processImage", "bypass", "offset"}))
         return fail("ART @ART-param control order");
     }
     Image artMetaOut;
@@ -3938,11 +3948,13 @@ static int runSelfTestsImpl() {
         script << "// @ART-param: [\"mode\", \"Mode\", [[\"First\", 3.0], [\"Second\", 7e0], [\"Alias\", 7]]]\n"
                   "// @ART-param: [\"look\", \"Look\", [[\"First\", 11], [\"Second\", 19]], 17]\n"
                   "// @ART-param: [\"count\", \"Count\", -2.147483648e9, 2147483647.0, 2.147483647e9]\n"
-                  "// @ART-preset: [\"test\", \"Test\", {\"mode\": 99, \"look\": 1.9e1, \"count\": -2147483648.0}]\n"
+                  "// @ART-param: [\"variant\", \"Variant\", [\"A\", \"B\", \"C\"], 1]\n"
+                  "// @ART-preset: [\"test\", \"Test\", {\"mode\": 99, \"look\": 1.9e1, "
+                  "\"count\": -2147483648.0, \"variant\": 2}]\n"
                   "void ART_main(varying float r, varying float g, varying float b,\n"
                   "  output varying float ro, output varying float go, output varying float bo,\n"
-                  "  int mode, int look, int count) {\n"
-                  "  ro = mode; go = look;\n"
+                  "  int mode, int look, int count, int variant) {\n"
+                  "  ro = mode; go = look + variant;\n"
                   "  if (count == INT_MAX) bo = 1.0;\n"
                   "  else if (count == INT_MIN) bo = -1.0;\n"
                   "  else bo = 0.0;\n"
@@ -3954,22 +3966,30 @@ static int runSelfTestsImpl() {
       if (!addCtlNode(choices, choicesPath.string()))
         return fail(("ART sparse choices and signed bounds load: " + choices.getStatus()).c_str());
       Processor &processor = *choices.nodes[1].processor;
+      const auto params = processor.parameters();
+      const auto variant = std::find_if(params.begin(), params.end(), [](const auto &param) { return param.id == "variant"; });
+      if (variant == params.end() || variant->type != ParameterType::Choice ||
+          variant->choices != std::vector<std::string>({"A", "B", "C"}) ||
+          variant->choiceValues != std::vector<int>({0, 1, 2}) || variant->defaultValue != ParameterValue(1))
+        return fail("ART string-list choices map to zero-based values");
+
       const Image pixel{{0.0f, 0.0f, 0.0f, 0.5f}, 1, 1};
       const auto renders = [&](float red, float green, float blue) {
         Image out;
         return renderChain(choices, pixel, out, {}).ok &&
                out.px == std::vector<float>{red, green, blue, 0.5f};
       };
-      if (!renders(3.0f, 11.0f, 1.0f) ||
+      if (!renders(3.0f, 12.0f, 1.0f) ||
           !testGraphPersistenceRoundTrip({choices.nodes, choices.primarySource, choices.documentOutput}))
         return fail("ART sparse choice defaults render and persist their first mapped values");
       if (!processor.setParameterValue("mode", 7) || processor.setParameterValue("mode", 0) ||
-          !renders(7.0f, 11.0f, 1.0f))
+          !renders(7.0f, 12.0f, 1.0f))
         return fail("ART sparse choice setter accepts mapped values only");
-      if (!processor.setParameterValue(artPresetId, 1) || !renders(3.0f, 19.0f, -1.0f) ||
+      if (!processor.setParameterValue(artPresetId, 1) || !renders(3.0f, 21.0f, -1.0f) ||
           !testGraphPersistenceRoundTrip({choices.nodes, choices.primarySource, choices.documentOutput}))
         return fail("ART preset renders and persists mapped choices and INT_MIN");
-      if (!processor.resetParameter("look") || !processor.resetParameter("count") || !renders(3.0f, 11.0f, 1.0f))
+      if (!processor.resetParameter("look") || !processor.resetParameter("count") ||
+          !processor.resetParameter("variant") || !renders(3.0f, 12.0f, 1.0f))
         return fail("ART choice and integer resets restore render defaults");
       fs::remove(choicesPath);
     }
@@ -4055,6 +4075,11 @@ static int runSelfTestsImpl() {
       return fail("ART malformed @ART-param error");
     const std::string artInteger = "void ART_main(" + artRgb +
         ", int count) { ro = count; go = g; bo = b; }\n";
+    if (artLoadError("DuplicateParam.ctl",
+                     "// @ART-param: [\"count\", \"Count\", 0, 10]\n"
+                     "// @ART-param: [\"count\", \"Duplicate\", 0, 20]\n" + artInteger) !=
+        "DuplicateParam.ctl:2: duplicate @ART-param definition for count")
+      return fail("ART duplicate @ART-param diagnostic");
     for (const char *invalid : {"-10, 10, 0.5", "-10, 10, 15e-1", "-10, 10, 1e-400",
                                 "-10, 10, 1e309", "-10, 2147483648", "-2147483649, 10",
                                 "-10, 10, 2.147483648e9"}) {
