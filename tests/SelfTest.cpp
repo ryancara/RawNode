@@ -3624,13 +3624,15 @@ static int runSelfTestsImpl() {
     {
       std::ofstream script(artMetaPath.string(), std::ios::binary);
       script <<
-          "// @ART-label: \"$CTL_META_TEST;ART metadata demo\"\n"
+          "// @ART-label: []\n"
+          " \t//\t@ART-label:\t\"$CTL_META_TEST;\\u0041RT metadata demo\" \r\n"
+          "// @ART-label: \"Ignored second label\"\n"
           "// @ART-param: [\"enabled\", \"Enabled\", true]\n"
+          "\t// @ART-preset: [\"boost\", \"$CTL_PRESET_BOOST;Boost\", {\"gain\": 2.0, \"mode\": 0, \"steps\": 8}]\r\n"
           "// @ART-param: [\"gain\", \"$CTL_GAIN;Gain\", 0.0, 4.0, 1.5, 0.01, \"$CTL_TONE;Tone\", \"$CTL_GAIN_HELP;Gain amount\"]\n"
           "// @ART-param: [\"mode\", \"$CTL_MODE;Mode\", [[\"$CTL_ALL;All\", 0], [\"$CTL_RED_ONLY;Red only\", 3]], 3, \"$CTL_TONE;Tone\"]\n"
           "// @ART-param: [\"bias\", \"Bias\", -1.0, 1.0]\n"
           "// @ART-param: [\"steps\", \"Steps\", 0, 10]\n"
-          "// @ART-preset: [\"boost\", \"$CTL_PRESET_BOOST;Boost\", {\"gain\": 2.0, \"mode\": 0, \"steps\": 8}]\n"
           "// @ART-preset: [\"disabled\", \"Disabled\", {\"enabled\": false}]\n"
           "// @ART-preset: [\"gainOnly\", \"Gain only\", {\"gain\": 2.0}]\n"
           "// @ART-preset: [\"empty\", \"Empty\", {}]\n"
@@ -3662,6 +3664,7 @@ static int runSelfTestsImpl() {
         }
         if (param.id == artPresetId) {
           ok = ok && param.label == "Preset" && param.type == ParameterType::Choice && !param.persistValue &&
+               param.hint.empty() &&
                param.choices == std::vector<std::string>({"(None)", "Boost", "Disabled", "Gain only", "Empty"}) &&
                param.choiceValues == std::vector<int>({0, 1, 2, 3, 4}) && std::get<int>(param.value) == 0;
           continue;
@@ -3676,7 +3679,7 @@ static int runSelfTestsImpl() {
                param.choices == std::vector<std::string>({"All", "Red only"}) &&
                param.choiceValues == std::vector<int>({0, 3}) && std::get<int>(param.defaultValue) == 3;
         } else if (param.id == "enabled") {
-          ok = ok && param.label == "Enabled" && std::get<bool>(param.defaultValue);
+          ok = ok && param.label == "Enabled" && param.hint.empty() && std::get<bool>(param.defaultValue);
         } else if (param.id == "bias") {
           ok = ok && param.hasRange && param.min == -1.0 && param.max == 1.0 &&
                std::get<double>(param.defaultValue) == 0.0;
@@ -3930,10 +3933,12 @@ static int runSelfTestsImpl() {
       const fs::path choicesPath = artDir / "SparseChoices.ctl";
       {
         std::ofstream script(choicesPath, std::ios::binary);
-        script << "// @ART-param: [\"mode\", \"Mode\", [[\"First\", 3], [\"Second\", 7], [\"Alias\", 7]]]\n"
+        // Give the signed bounds, choice mappings and presets several integral
+        // JSON spellings. The pixels below expose the values CTL actually sees.
+        script << "// @ART-param: [\"mode\", \"Mode\", [[\"First\", 3.0], [\"Second\", 7e0], [\"Alias\", 7]]]\n"
                   "// @ART-param: [\"look\", \"Look\", [[\"First\", 11], [\"Second\", 19]], 17]\n"
-                  "// @ART-param: [\"count\", \"Count\", -2147483648, 2147483647, 2147483647]\n"
-                  "// @ART-preset: [\"test\", \"Test\", {\"mode\": 99, \"look\": 19e0, \"count\": -2147483648.0}]\n"
+                  "// @ART-param: [\"count\", \"Count\", -2.147483648e9, 2147483647.0, 2.147483647e9]\n"
+                  "// @ART-preset: [\"test\", \"Test\", {\"mode\": 99, \"look\": 1.9e1, \"count\": -2147483648.0}]\n"
                   "void ART_main(varying float r, varying float g, varying float b,\n"
                   "  output varying float ro, output varying float go, output varying float bo,\n"
                   "  int mode, int look, int count) {\n"
@@ -4050,7 +4055,9 @@ static int runSelfTestsImpl() {
       return fail("ART malformed @ART-param error");
     const std::string artInteger = "void ART_main(" + artRgb +
         ", int count) { ro = count; go = g; bo = b; }\n";
-    for (const char *invalid : {"-10, 10, 0.5", "-10, 2147483648", "-2147483649, 10"}) {
+    for (const char *invalid : {"-10, 10, 0.5", "-10, 10, 15e-1", "-10, 10, 1e-400",
+                                "-10, 10, 1e309", "-10, 2147483648", "-2147483649, 10",
+                                "-10, 10, 2.147483648e9"}) {
       const std::string metadata = std::string("// @ART-param: [\"count\", \"Count\", ") + invalid + "]\n";
       if (!contains(artLoadError("BadIntegerMetadata.ctl", metadata + artInteger),
                     "invalid @ART-param definition for count"))
@@ -4061,6 +4068,14 @@ static int runSelfTestsImpl() {
                                "// @ART-preset: [\"bad\", \"Bad\", {\"count\": 1.5}]\n" + artInteger),
                   "invalid value for ART preset parameter count"))
       return fail("ART fractional integer preset value");
+    if (!contains(artLoadError("ReversedRange.ctl", "// @ART-param: [\"count\", \"Count\", 10, -10]\n" + artInteger),
+                  "ReversedRange.ctl:1: invalid @ART-param definition for count (minimum exceeds maximum)"))
+      return fail("ART reversed range diagnostic");
+    if (!contains(artLoadError("DuplicatePresetMember.ctl",
+                               "// @ART-param: [\"count\", \"Count\", -10, 10]\n"
+                               "// @ART-preset: [\"bad\", \"Bad\", {\"count\": 1, \"count\": 2}]\n" + artInteger),
+                  "DuplicatePresetMember.ctl:2: invalid @ART-preset definition: Duplicate object key"))
+      return fail("ART preset duplicate JSON member diagnostic");
     printf("ok  ART CTL rejects fractional integer defaults/presets and out-of-range integer bounds\n");
     if (!contains(artLoadError("EmptyChoice.ctl", "// @ART-param: [\"mode\", \"Mode\", []]\n"
                                                   "void ART_main(" + artRgb + ", int mode) { ro = mode; go = g; bo = b; }\n"),

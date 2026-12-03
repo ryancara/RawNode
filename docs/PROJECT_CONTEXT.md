@@ -926,9 +926,10 @@ the [command bindings design](COMMAND_BINDINGS_DESIGN.md).
 The Filmstrip and Preset Panel support [multi-photo full-grade replacement](FILMSTRIP_SELECTION.md#apply-a-grade-to-selected-photographs)
 using the existing selection, live Replace and atomic sidecar updates.
 
-[CTL completion](../ROADMAP.md#ctl-completion) is the immediate focus. Complete
-the [shared SDR colour-management package](../ROADMAP.md#shared-sdr-colour-management)
-before closing that milestone and starting DCTL. Practical masking resumes
+[CTL completion](../ROADMAP.md#ctl-completion) is the immediate focus.
+Scalar correctness and cancellation/diagnostic work have merged. Shared SDR
+colour management and the [focused CTL performance investigation](../ROADMAP.md#ctl-performance-investigation)
+precede the start of DCTL. Practical masking resumes
 after DCTL development. The Step 8 exit gate remains the mandatory feature
 condition for Step 9, with the performance checkpoint immediately before the
 audit. [Detachable panels and multi-monitor support](../ROADMAP.md#detachable-ui-panels--multi-monitor-support)

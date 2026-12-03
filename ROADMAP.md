@@ -203,7 +203,7 @@ architecture in this sequence.
 
 1. Scalar correctness and persistence ([PR #140](https://github.com/ryancara/RawNode/pull/140)).
 2. Cancellation and diagnostics, including retained reasons for unavailable
-   processors and useful runtime errors.
+   processors and useful runtime errors ([PR #141](https://github.com/ryancara/RawNode/pull/141), merged).
 3. Shared JSON parser reuse, consolidated ART metadata parsing, and CTL
    implementation simplifications supported by the audit evidence.
 4. Deterministic module imports and processor discovery.
@@ -211,16 +211,34 @@ architecture in this sequence.
 6. ART hue/saturation support.
 7. Declared ART colour-space information without automatic conversions.
 8. Practical standard CTL interoperability and final compatibility validation.
+9. Complete [shared SDR colour management](#shared-sdr-colour-management).
+10. Run the [focused CTL performance investigation](#ctl-performance-investigation)
+    before closing the milestone and beginning DCTL.
 
 Closely related work packages may share a draft PR when independently
 reviewable. Each PR includes proportionate tests and independent Claude review
 before owner approval to merge.
 
-Complete the separate [shared SDR colour-management package](#shared-sdr-colour-management)
-before closing the CTL milestone and beginning DCTL. ART curve parameters,
-spatial guides, pipettes and LUT baking are deferred to separate milestones.
-Keep RawNode BSD-licensed with explicit colour management. Exclude GPL-derived
-ART and BaseGrade implementation code.
+ART curve parameters, spatial guides and pipettes are deferred to separate
+milestones. Keep RawNode BSD-licensed with explicit colour management. Exclude
+GPL-derived ART and BaseGrade implementation code.
+
+### CTL performance investigation
+
+OpenDRT remains slow at 1080p after the cancellation improvements. Benchmark
+OpenDRT and other representative CTL scripts after the remaining CTL
+compatibility work and shared SDR colour management. Measure preview latency,
+full-resolution export throughput, processor construction overhead and thread
+scaling.
+
+Investigate multithreaded per-pixel execution first. Examine ART's per-thread
+CTL function calls and whether RawNode's existing OpenMP infrastructure could
+support the approach. Verify numerical equivalence, cancellation behaviour
+and preview/export render ownership. Recommend the smallest implementation
+supported by the measurements for a separate owner decision. LUT baking,
+interpreter caching and additional scheduling infrastructure remain deferred
+pending evidence. The broader [performance and responsiveness checkpoint](#performance-and-responsiveness-checkpoint)
+still precedes Step 9.
 
 ## Shared SDR colour management
 
