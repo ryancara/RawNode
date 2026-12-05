@@ -244,44 +244,77 @@ static bool testStrengthEditOwnership() {
 }
 
 static bool testInterruptedPreviewStatus() {
+  enum class Interruption { History, QuietRestoration, NewerError, LaterMessage, Export };
   bool ok = true;
-  for (int kind = 0; kind < 4; ++kind) for (bool active : {true, false}) {
+  for (auto kind : {Interruption::History, Interruption::QuietRestoration, Interruption::NewerError,
+                    Interruption::LaterMessage, Interruption::Export}) for (bool active : {true, false}) {
     App app; source(app); Gate gate;
+    app.path = "status-preview.png";
+    CHECK(addNativeExposureNode(app));
+    const auto exposure = *app.selectedNodeId();
     auto *processor = numeric(app, NodeId{"status-preview"}, 2); CHECK(processor);
+    CHECK(app.history.reset(app));
     processor->renderGate = &gate;
+    struct Probe {
+      App &app;
+      std::string progress;
+      int previousGeneration = 0;
+    } probe{app};
+    RenderRuntimeTestAccess::evaluation(app.renderer, nullptr, [](void *context) {
+      auto &probe = *static_cast<Probe *>(context);
+      probe.progress = probe.app.getStatus();
+      probe.previousGeneration = publication(probe.app).generation;
+    }, &probe);
     GateWorkerGuard guard{app, gate};
     RenderRuntimeTestAccess::observe(app.renderer, &gate, [](void *context, auto event) noexcept {
-      if (event == RenderRuntimeTestAccess::Event::MutationWaiting) static_cast<Gate *>(context)->unblock();
+      using Event = RenderRuntimeTestAccess::Event;
+      if (event == Event::MutationWaiting || event == Event::ExportWaiting) static_cast<Gate *>(context)->unblock();
     });
-    if (kind == 1) {
+    app.setStatus("Photo ready");
+    const bool quiet = kind == Interruption::QuietRestoration;
+    if (quiet) {
       auto lease = app.renderer.acquireExport(); CHECK(lease);
       app.setStatus("Export complete"); // Lease release requests genuinely quiet restoration.
-    } else app.renderer.requestPreview();
+    } else CHECK(setNodeParameterValue(app, exposure, "exposure", 1.0));
     if (active) {
       gate.arm(); app.renderer.start(); CHECK(gate.wait(1));
-      CHECK(app.getStatus() == (kind == 1 ? "Export complete" : "Rendering..."));
+      CHECK(app.getStatus() == (quiet ? "Export complete" : "Rendering..."));
     }
-    if (kind == 2 || kind == 3) {
+    if (kind == Interruption::Export) {
+      // A batch or early cancellation can release the lease without a toolbar message.
+      auto lease = app.renderer.acquireExport(); CHECK(lease);
+    } else if (kind == Interruption::NewerError || kind == Interruption::LaterMessage) {
       document_detail::DocumentMutation mutation(app);
-      if (kind == 2) app.setStatus("Unrelated operation message");
+      if (kind == Interruption::NewerError) app.setStatus("Could not capture grade");
       else gate.arm(); // Hold the replacement while a later operation posts a message.
     } else {
-      PersistGrade captured; CHECK(captureGrade(app, captured)); // Same read-only boundary used by history capture.
+      CHECK(app.history.recordCompletedEdit(app));
+      CHECK(app.history.size() == (quiet ? 1 : 2) && !app.history.hasUnrecordedEdit());
     }
     if (!active) app.renderer.start();
-    if (kind == 3) {
+    if (kind == Interruption::LaterMessage) {
       CHECK(gate.wait(active ? 2 : 1));
-      app.setStatus("Unrelated operation message");
+      app.setStatus("Operation complete");
       gate.unblock();
     }
     CHECK(idle(app));
     const auto frame = publication(app);
-    CHECK(frame.result.state == EvaluationState::Available && std::get<ImageValue>(frame.result.value)->px[0] == .5f);
+    CHECK(frame.result.state == EvaluationState::Available);
+    CHECK(std::get<ImageValue>(frame.result.value)->px[0] == (quiet ? .5f : 1.0f));
     CHECK(frame.generation == RenderRuntimeTestAccess::snapshot(app.renderer).epoch);
-    const std::string expected = kind == 0 ? "1×1 preview" : kind == 1 ? "Export complete" : "Unrelated operation message";
-    if (app.getStatus() != expected) {
-      std::fprintf(stderr, "interrupted preview status: kind=%d active=%d expected=%s actual=%s\n",
-                   kind, active, expected.c_str(), app.getStatus().c_str());
+    CHECK(probe.previousGeneration == 0 && processor->calls == (active ? 2 : 1));
+    const char *expectedProgress = "Rendering...";
+    if (quiet) expectedProgress = "Export complete";
+    if (kind == Interruption::NewerError) expectedProgress = "Could not capture grade";
+    if (kind == Interruption::Export) expectedProgress = active ? "" : "Photo ready";
+    const char *expectedFinal = expectedProgress;
+    if (kind == Interruption::History) expectedFinal = "1×1 preview";
+    if (kind == Interruption::LaterMessage) expectedFinal = "Operation complete";
+    const auto final = app.getStatus();
+    if (probe.progress != expectedProgress || final != expectedFinal) {
+      std::fprintf(stderr, "interrupted preview (kind=%d active=%d): progress '%s' (expected '%s'), "
+                           "final '%s' (expected '%s')\n",
+                   static_cast<int>(kind), active, probe.progress.c_str(), expectedProgress, final.c_str(), expectedFinal);
       ok = false;
     }
   }

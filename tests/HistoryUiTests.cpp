@@ -230,7 +230,13 @@ bool nativeGestures() {
 }
 
 bool radialInspectorBoolean() {
+  struct Probe { App *app = nullptr; std::string progress; } probe;
   Files files; App app; Ui ui;
+  probe.app = &app;
+  RenderRuntimeTestAccess::evaluation(app.renderer, nullptr, [](void *context) {
+    auto &probe = *static_cast<Probe *>(context);
+    probe.progress = probe.app->getStatus();
+  }, &probe);
   CHECK(openPath(app, files.photo("radial-invert.png")) && addNativeRadialMaskNode(app));
   const auto id = *app.selectedNodeId();
   const auto inverted = [&] {
@@ -242,8 +248,15 @@ bool radialInspectorBoolean() {
   ui.tick(app); ui.tick(app);
   const auto history = app.history.size();
   CHECK(!inverted());
+  app.setStatus("Photo ready");
   ui.click(app, ui.item.GetCenter());
   CHECK(inverted() && app.history.size() == history + 1);
+  // Start dispatch after the real checkbox has completed its immediate history capture.
+  app.renderer.start();
+  CHECK(RenderRuntimeTestAccess::wait(app.renderer, [](auto state) {
+    return !state.previewPending && !state.previewBusy;
+  }));
+  CHECK(probe.progress == "Rendering..." && app.getStatus() == "1×1 preview");
   CHECK(app.history.undo(app) && !inverted());
   CHECK(app.history.redo(app) && inverted());
   ui.tick(app);

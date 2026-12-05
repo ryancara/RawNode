@@ -113,8 +113,8 @@ class RenderRuntime {
   bool previewPending_ = false, quietPending_ = false;
   bool displayPending_ = false;
   bool previewBusy_ = false, exportBusy_ = false;
-  // A quiet recovery may finish interrupted normal status only while its
-  // message revision is current. Empty means genuinely quiet work.
+  // Recovery may resume interrupted preview progress only while its status
+  // revision is current. An empty revision carries no reporting intent.
   std::optional<uint64_t> statusPending_, statusBusy_;
   std::shared_ptr<const OutputRef> inspection_, pendingEndpoint_;
   bool overlayInspection_ = false; // Protected by mutex_, captured with each request.
