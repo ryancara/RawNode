@@ -235,13 +235,18 @@ struct App {
 
   std::mutex statusMutex;
   uint64_t statusRevision = 0; // Protected with the message; recovery must not replace a newer message.
-  uint64_t setStatus(const std::string &s, std::optional<uint64_t> expectedRevision = std::nullopt) {
+  std::optional<uint64_t> setStatus(const std::string &s, std::optional<uint64_t> expectedRevision = std::nullopt) {
     std::lock_guard<std::mutex> lock(statusMutex);
-    if (!expectedRevision || *expectedRevision == statusRevision) {
-      status = s;
+    if (expectedRevision && *expectedRevision != statusRevision) return std::nullopt;
+    status = s;
+    return ++statusRevision;
+  }
+  void clearStatus(const char *message, uint64_t expectedRevision) {
+    std::lock_guard<std::mutex> lock(statusMutex);
+    if (expectedRevision == statusRevision && status == message) {
+      status.clear();
       ++statusRevision;
     }
-    return statusRevision;
   }
   std::string getStatus() {
     std::lock_guard<std::mutex> lock(statusMutex);

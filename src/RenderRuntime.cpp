@@ -8,6 +8,10 @@
 #include <utility>
 #include <exception>
 
+namespace {
+constexpr char kRenderingStatus[] = "Rendering...";
+}
+
 RenderRuntime::RenderRuntime(App &app) noexcept : app_(app)
 #ifndef NDEBUG
     , controlThread_(std::this_thread::get_id())
@@ -96,6 +100,11 @@ RenderRuntime::Export RenderRuntime::acquireExport() {
   // Keep dispatch closed across cancellation and acquisition, just as for a
   // document edit. No restored preview can overtake the export barrier.
   ++mutationDepth_;
+  // Export recovery stays quiet even when it interrupts ordinary demand.
+  // Retire any progress message still owned by that demand.
+  const auto interruptedStatus = statusPending_ ? statusPending_ : statusBusy_;
+  if (interruptedStatus) app_.clearStatus(kRenderingStatus, *interruptedStatus);
+  statusPending_.reset();
   if (previewBusy_) observe(Event::ExportWaiting);
   cancelAndDrainPreview(lock);
   exportBusy_ = true;
@@ -271,7 +280,7 @@ void RenderRuntime::runPreview() {
   };
   for (;;) {
     bool recolorOnly, quiet, overlay;
-    std::optional<uint64_t> inheritedStatus;
+    std::optional<uint64_t> statusRevision;
     int gen;
     uint64_t demand;
     std::shared_ptr<const OutputRef> endpoint;
@@ -286,8 +295,8 @@ void RenderRuntime::runPreview() {
       if (stopping_) break;
       recolorOnly = !previewPending_ && displayPending_;
       quiet = !recolorOnly && quietPending_;
-      inheritedStatus = statusPending_;
-      statusBusy_ = inheritedStatus;
+      statusRevision = statusPending_;
+      statusBusy_ = statusRevision;
       statusPending_.reset();
       previewPending_ = quietPending_ = displayPending_ = false;
       previewBusy_ = true;
@@ -321,10 +330,13 @@ void RenderRuntime::runPreview() {
       // the initial guidance; the evaluator still validates every actual Source.
       if (!endpoint || !source || source->px.empty() || source->w <= 0 || source->h <= 0 ||
           app_.full.px.empty() || app_.full.w <= 0 || app_.full.h <= 0) continue;
-      if (!quiet) {
+      if (!quiet || statusRevision) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (gen != epoch_.load() || stopping_) continue;
-        statusBusy_ = app_.setStatus("Rendering...");
+        // Recovery can resume progress only while the interrupted request's
+        // revision is current. Keep the revision of the progress we posted.
+        statusRevision = app_.setStatus(kRenderingStatus, quiet ? statusRevision : std::nullopt);
+        statusBusy_ = statusRevision;
       }
       const RenderCancellation cancellation(epoch_, gen);
       // previewBusy_ owns this document until finishPreview; every Source
@@ -354,7 +366,13 @@ void RenderRuntime::runPreview() {
           if (message) overlayMask->diagnostics.push_back({DiagnosticLevel::Warning, *endpoint, message});
         }
       } else result = evaluateOwned(*endpoint, context, source, cancellation);
-      if (result.state == EvaluationState::Cancelled || cancellation.cancelled()) continue;
+      if (result.state == EvaluationState::Cancelled ||
+          (overlayMask && overlayMask->state == EvaluationState::Cancelled) || cancellation.cancelled()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Supersession leaves progress to the successor or the owning operation.
+        if (gen == epoch_.load() && statusRevision) app_.clearStatus(kRenderingStatus, *statusRevision);
+        continue;
+      }
       std::string status;
       if (result.state == EvaluationState::Available) {
         int w = 0, h = 0;
@@ -365,7 +383,6 @@ void RenderRuntime::runPreview() {
       else status = result.state == EvaluationState::Unavailable ? "Preview unavailable" : "Render failed";
       for (const auto &diagnostic : result.diagnostics) status += " — " + diagnostic.message;
       if (overlayMask) {
-        if (overlayMask->state == EvaluationState::Cancelled) continue;
         if (overlayMask->state == EvaluationState::Inactive) status += " — Mask inactive (bypassed)";
         else if (overlayMask->state != EvaluationState::Available) status += " — Mask Overlay unavailable";
         for (const auto &diagnostic : overlayMask->diagnostics) {
@@ -388,8 +405,8 @@ void RenderRuntime::runPreview() {
                           overlayMask->state != EvaluationState::Inactive);
       display_detail::publishPreview(app_, std::move(result), gen, demand, endpoint,
                                      std::move(presentation), std::move(overlayMask));
-      if (reportStatus || inheritedStatus)
-        app_.setStatus(status, reportStatus ? std::nullopt : inheritedStatus);
+      if (reportStatus || statusRevision)
+        app_.setStatus(status, reportStatus ? std::nullopt : statusRevision);
     } catch (...) {
       reportPreviewException(endpoint, gen, demand);
     }
