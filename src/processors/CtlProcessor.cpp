@@ -1,5 +1,7 @@
 #include "processors/CtlProcessor.h"
 
+#include "persist/Json.h"
+
 #include <CtlFunctionCall.h>
 #include <CtlInterpreter.h>
 #include <CtlMessage.h>
@@ -8,16 +10,17 @@
 #include <CtlType.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <locale>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -168,474 +171,218 @@ std::string canonicalScriptPath(const std::string &path) {
   return ec ? absolute.string() : canonical.string();
 }
 
-// --- ART metadata ---------------------------------------------------------
-// ART scripts describe each ART_main parameter in a comment line such as
-//   // @ART-param: ["gain", "Gain", 0.0, 4.0, 1.0, 0.01]
-// whose value is a JSON array. RawNode interprets the scalar presentation
-// metadata used by ART: defaults, labels, numeric ranges/precision, groups,
-// tooltips and integer choice menus. Curve metadata is handled separately.
-
-struct JsonValue {
-  enum class Kind { Null, Bool, Number, String, Array, Object } kind = Kind::Null;
-  bool boolean = false;
-  double number = 0.0;
-  std::string string;
-  std::vector<JsonValue> items;  // Array only
-  std::vector<std::string> objectKeys;  // Object only
-  std::vector<JsonValue> objectValues;  // Object only, parallel to objectKeys
-};
-
-class JsonReader {
- public:
-  explicit JsonReader(const std::string &text) : text_(text) {}
-
-  // Parses exactly one JSON value spanning the whole text.
-  bool parseDocument(JsonValue &out) {
-    if (!parseValue(out, 0)) return false;
-    skipWs();
-    return pos_ == text_.size();
-  }
-
- private:
-  static constexpr int kMaxDepth = 32;
-
-  void skipWs() {
-    while (pos_ < text_.size() && std::isspace((unsigned char)text_[pos_])) ++pos_;
-  }
-
-  bool literal(const char *word) {
-    const size_t n = std::char_traits<char>::length(word);
-    if (text_.compare(pos_, n, word) != 0) return false;
-    pos_ += n;
-    return true;
-  }
-
-  bool parseValue(JsonValue &out, int depth) {
-    if (depth > kMaxDepth) return false;
-    skipWs();
-    if (pos_ >= text_.size()) return false;
-    const char c = text_[pos_];
-    if (c == '"') {
-      out.kind = JsonValue::Kind::String;
-      return parseString(out.string);
-    }
-    if (c == '[' || c == '{') return parseContainer(out, depth);
-    if (literal("true")) { out.kind = JsonValue::Kind::Bool; out.boolean = true; return true; }
-    if (literal("false")) { out.kind = JsonValue::Kind::Bool; out.boolean = false; return true; }
-    if (literal("null")) { out.kind = JsonValue::Kind::Null; return true; }
-    return parseNumber(out);
-  }
-
-  // Locale-independent, unlike strtod under a non-"C" LC_NUMERIC.
-  bool parseNumber(JsonValue &out) {
-    const size_t start = pos_;
-    while (pos_ < text_.size() && (std::isdigit((unsigned char)text_[pos_]) || text_[pos_] == '-' ||
-                                   text_[pos_] == '+' || text_[pos_] == '.' || text_[pos_] == 'e' ||
-                                   text_[pos_] == 'E'))
-      ++pos_;
-    if (pos_ == start) return false;
-    std::istringstream in(text_.substr(start, pos_ - start));
-    in.imbue(std::locale::classic());
-    double value = 0.0;
-    if (!(in >> value) || in.peek() != std::char_traits<char>::eof()) return false;
-    out.kind = JsonValue::Kind::Number;
-    out.number = value;
-    return true;
-  }
-
-  static void appendUtf8(std::string &out, unsigned cp) {
-    if (cp < 0x80) {
-      out += (char)cp;
-    } else if (cp < 0x800) {
-      out += (char)(0xC0 | (cp >> 6));
-      out += (char)(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-      out += (char)(0xE0 | (cp >> 12));
-      out += (char)(0x80 | ((cp >> 6) & 0x3F));
-      out += (char)(0x80 | (cp & 0x3F));
-    } else {
-      out += (char)(0xF0 | (cp >> 18));
-      out += (char)(0x80 | ((cp >> 12) & 0x3F));
-      out += (char)(0x80 | ((cp >> 6) & 0x3F));
-      out += (char)(0x80 | (cp & 0x3F));
-    }
-  }
-
-  bool parseHex4(unsigned &value) {
-    if (pos_ + 4 > text_.size()) return false;
-    value = 0;
-    for (int i = 0; i < 4; ++i) {
-      const char h = text_[pos_++];
-      value <<= 4;
-      if (h >= '0' && h <= '9') value |= (unsigned)(h - '0');
-      else if (h >= 'a' && h <= 'f') value |= (unsigned)(h - 'a' + 10);
-      else if (h >= 'A' && h <= 'F') value |= (unsigned)(h - 'A' + 10);
-      else return false;
-    }
-    return true;
-  }
-
-  bool parseString(std::string &out) {
-    ++pos_;  // opening quote
-    out.clear();
-    while (pos_ < text_.size()) {
-      const char c = text_[pos_++];
-      if (c == '"') return true;
-      if (c != '\\') {
-        out += c;
-        continue;
-      }
-      if (pos_ >= text_.size()) return false;
-      const char e = text_[pos_++];
-      switch (e) {
-        case '"': out += '"'; break;
-        case '\\': out += '\\'; break;
-        case '/': out += '/'; break;
-        case 'b': out += '\b'; break;
-        case 'f': out += '\f'; break;
-        case 'n': out += '\n'; break;
-        case 'r': out += '\r'; break;
-        case 't': out += '\t'; break;
-        case 'u': {
-          unsigned cp = 0;
-          if (!parseHex4(cp)) return false;
-          if (cp >= 0xD800 && cp <= 0xDBFF) {
-            unsigned low = 0;
-            if (pos_ + 2 > text_.size() || text_[pos_] != '\\' || text_[pos_ + 1] != 'u') return false;
-            pos_ += 2;
-            if (!parseHex4(low) || low < 0xDC00 || low > 0xDFFF) return false;
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-          } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-            return false;
-          }
-          appendUtf8(out, cp);
-          break;
-        }
-        default:
-          return false;
-      }
-    }
-    return false;
-  }
-
-  // Arrays keep ordered items; objects keep ordered key/value members so
-  // @ART-preset maps can be validated and applied.
-  bool parseContainer(JsonValue &out, int depth) {
-    const bool isArray = text_[pos_] == '[';
-    const char close = isArray ? ']' : '}';
-    out.kind = isArray ? JsonValue::Kind::Array : JsonValue::Kind::Object;
-    ++pos_;
-    skipWs();
-    if (pos_ < text_.size() && text_[pos_] == close) {
-      ++pos_;
-      return true;
-    }
-    for (;;) {
-      std::string key;
-      if (!isArray) {
-        skipWs();
-        if (pos_ >= text_.size() || text_[pos_] != '"' || !parseString(key)) return false;
-        skipWs();
-        if (pos_ >= text_.size() || text_[pos_++] != ':') return false;
-      }
-      JsonValue item;
-      if (!parseValue(item, depth + 1)) return false;
-      if (isArray)
-        out.items.push_back(std::move(item));
-      else {
-        out.objectKeys.push_back(std::move(key));
-        out.objectValues.push_back(std::move(item));
-      }
-      skipWs();
-      if (pos_ >= text_.size()) return false;
-      const char c = text_[pos_++];
-      if (c == close) return true;
-      if (c != ',') return false;
-    }
-  }
-
-  const std::string &text_;
-  size_t pos_ = 0;
-};
-
-struct ArtParamDefinition {
-  int line = 0;
-  JsonValue spec;  // the JSON array; spec.items[0] is the parameter name
-};
-
-// Collects "@ART-param:" lines (optionally behind "//"), keyed by parameter
-// name, matching how ART scans scripts. Malformed definitions are errors, as
-// they are in ART.
-std::map<std::string, ArtParamDefinition> readArtParamDefinitions(const std::string &path) {
-  std::map<std::string, ArtParamDefinition> defs;
-  std::ifstream in(path, std::ios::binary);
-  const std::string file = fs::path(path).filename().string();
-  std::string line;
-  for (int number = 1; std::getline(in, line); ++number) {
-    size_t s = 0;
-    while (s < line.size() && std::isspace((unsigned char)line[s])) ++s;
-    if (line.compare(s, 2, "//") == 0) s += 2;
-    while (s < line.size() && std::isspace((unsigned char)line[s])) ++s;
-    static const std::string kTag = "@ART-param:";
-    if (line.compare(s, kTag.size(), kTag) != 0) continue;
-
-    const std::string where = file + ":" + std::to_string(number) + ": ";
-    ArtParamDefinition def;
-    def.line = number;
-    const std::string json = line.substr(s + kTag.size());
-    if (!JsonReader(json).parseDocument(def.spec) || def.spec.kind != JsonValue::Kind::Array ||
-        def.spec.items.size() < 2 || def.spec.items[0].kind != JsonValue::Kind::String)
-      throw ContractError(where + "invalid @ART-param definition");
-    const std::string name = def.spec.items[0].string;
-    if (!defs.emplace(name, std::move(def)).second)
-      throw ContractError(where + "duplicate @ART-param definition for " + name);
-  }
-  return defs;
+std::string artDisplayText(const std::string &text) {
+  if (text.empty() || text[0] != '$') return text;
+  const size_t semi = text.find(';');
+  return semi == std::string::npos ? text.substr(1) : text.substr(semi + 1);
 }
 
-bool jsonInteger(const JsonValue &value, int &out) {
-  if (value.kind != JsonValue::Kind::Number || !std::isfinite(value.number) ||
-      value.number < std::numeric_limits<int>::min() ||
-      value.number > std::numeric_limits<int>::max() ||
-      value.number != std::trunc(value.number))
+struct ArtParamDefinition {
+  int line;
+  std::vector<persist_json::Value> items;
+};
+
+struct ArtPresetDefinition {
+  int line;
+  std::string label;
+  std::map<std::string, persist_json::Value> values;
+};
+
+struct ArtMetadata {
+  std::optional<std::string> label;
+  std::map<std::string, ArtParamDefinition> parameters;
+  std::vector<ArtPresetDefinition> presets;
+};
+
+// Each ART metadata line contains a tag and a JSON payload.
+//   @ART-label: "Display name"
+//   @ART-param: ["parameter", "Label", ...]
+//   @ART-preset: ["key", "Label", {"parameter": 1.0}]
+// Labels require a // prefix. The prefix is optional for parameters and presets.
+// Malformed parameters and presets reject the script. Invalid labels are skipped
+// and the first valid label wins, even if empty.
+ArtMetadata readArtMetadata(const std::string &path, const std::string &file) {
+  using persist_json::Type;
+  constexpr char whitespace[] = " \t\r\n\f\v";
+
+  ArtMetadata metadata;
+  std::set<std::string> presetKeys;
+  std::ifstream in(path, std::ios::binary);
+  std::string line;
+  for (int number = 1; std::getline(in, line); ++number) {
+    size_t pos = line.find_first_not_of(whitespace);
+    if (pos == std::string::npos) continue;
+    const bool comment = line.compare(pos, 2, "//") == 0;
+    if (comment) pos = line.find_first_not_of(whitespace, pos + 2);
+    if (pos == std::string::npos) continue;
+
+    const size_t colon = line.find(':', pos);
+    if (colon == std::string::npos) continue;
+    const std::string_view tag(line.data() + pos, colon - pos);
+    const bool label = tag == "@ART-label" && comment && !metadata.label;
+    if (!label && tag != "@ART-param" && tag != "@ART-preset") continue;
+
+    const size_t start = line.find_first_not_of(whitespace, colon + 1);
+    const std::string json = start == std::string::npos
+                                 ? std::string()
+                                 : line.substr(start, line.find_last_not_of(whitespace) - start + 1);
+    persist_json::Value root;
+    std::string error;
+    const bool parsed = persist_json::read(json, root, error);
+    if (label) {
+      if (parsed && root.type == Type::String) metadata.label = artDisplayText(root.string);
+      continue;
+    }
+
+    const std::string where = file + ":" + std::to_string(number) + ": ";
+    const std::string invalid = where + "invalid " + std::string(tag) + " definition";
+    // The reader's byte offset is relative to the trimmed JSON payload.
+    if (!parsed) throw ContractError(invalid + ": " + error);
+    auto &items = root.array;
+    if (root.type != Type::Array || items.size() < 2 || items[0].type != Type::String)
+      throw ContractError(invalid);
+
+    const std::string key = items[0].string;
+    if (tag == "@ART-param") {
+      if (!metadata.parameters.emplace(key, ArtParamDefinition{number, std::move(items)}).second)
+        throw ContractError(where + "duplicate @ART-param definition for " + key);
+    } else {
+      if (items.size() < 3 || items[1].type != Type::String || items[2].type != Type::Object)
+        throw ContractError(invalid);
+      if (!presetKeys.insert(key).second)
+        throw ContractError(where + "duplicate @ART-preset definition for " + key);
+      std::string display = artDisplayText(items[1].string);
+      if (display.empty()) display = key;
+      metadata.presets.push_back({number, std::move(display), std::move(items[2].object)});
+    }
+  }
+  return metadata;
+}
+
+bool artInteger(const persist_json::Value &value, int &out) {
+  // ART accepts integral decimal and exponent forms in addition to JSON
+  // integer tokens. Check integrality and range before converting to int.
+  double number;
+  if (!persist_json::finiteNumber(value, number) || number != std::trunc(number) ||
+      number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max())
     return false;
-  out = (int)value.number;
+  out = static_cast<int>(number);
   return true;
 }
 
-// Reads the default declared by an @ART-param definition, using ART's
-// positional layouts:
-//   bool   [name, label, default?, group?, tooltip?]
-//   float  [name, label, min, max, default?, step?, group?, tooltip?]
-//   int    [name, label, min, max, default?, group?, tooltip?]
-//   choice [name, label, [options...], default?, group?, tooltip?]  (int)
-// Returns false when the definition gives no default; throws when it is
-// malformed for the parameter's type.
-bool artMetadataDefault(const ArtParamDefinition &def, ParameterType type, const std::string &file,
-                        ParameterValue &out) {
-  const auto &items = def.spec.items;
-  const auto bad = [&]() {
-    return ContractError(file + ":" + std::to_string(def.line) + ": invalid @ART-param definition for " +
-                         items[0].string);
-  };
+ParameterValue artScalarValue(const persist_json::Value &value, ParameterType type) {
   switch (type) {
     case ParameterType::Boolean:
-      if (items.size() >= 3 && items[2].kind == JsonValue::Kind::Bool) {
-        out = items[2].boolean;
-        return true;
-      }
-      return false;
-    case ParameterType::Double:
-      if (items.size() < 4 || items[2].kind != JsonValue::Kind::Number || items[3].kind != JsonValue::Kind::Number)
-        throw bad();
-      if (items.size() < 5) return false;
-      if (items[4].kind != JsonValue::Kind::Number || !std::isfinite(items[4].number))
-        throw bad();
-      // ART passes the metadata value through its Adjuster widget, which
-      // applies range clamping and display-precision rounding below.
-      out = items[4].number;
-      return true;
-    case ParameterType::Integer: {
-      const bool choice = items.size() >= 3 && items[2].kind == JsonValue::Kind::Array;
-      const size_t at = choice ? 3 : 4;
-      if (!choice && (items.size() < 4 || items[2].kind != JsonValue::Kind::Number ||
-                      items[3].kind != JsonValue::Kind::Number))
-        throw bad();
-      if (items.size() <= at) return false;
-      int v = 0;
-      if (!jsonInteger(items[at], v)) throw bad();
-      out = v;
-      return true;
-    }
-    default:
-      return false;
-  }
-}
-
-std::string artDisplayText(const std::string &text) {
-  if (text.empty() || text[0] != char(36)) return text;
-  const size_t semi = text.find(';');
-  if (semi != std::string::npos) return text.substr(semi + 1);
-  return text.substr(1);
-}
-
-struct ArtPresentation {
-  ParameterType type = ParameterType::Unsupported;
-  std::string label;
-  std::string groupId;
-  std::string groupLabel;
-  std::string hint;
-  bool hasRange = false;
-  double min = 0.0;
-  double max = 1.0;
-  double step = 0.0;
-  std::vector<std::string> choices;
-  std::vector<int> choiceValues;
-};
-
-ArtPresentation artPresentation(const ArtParamDefinition &def, ParameterType baseType, const std::string &file) {
-  const auto &items = def.spec.items;
-  const auto bad = [&]() {
-    return ContractError(file + ":" + std::to_string(def.line) + ": invalid @ART-param definition for " +
-                         items[0].string);
-  };
-  if (items.size() < 2 || items[1].kind != JsonValue::Kind::String) throw bad();
-
-  ArtPresentation out;
-  out.type = baseType;
-  out.label = artDisplayText(items[1].string);
-
-  auto setGroupTooltip = [&](size_t at) {
-    if (items.size() <= at) return;
-    if (items[at].kind != JsonValue::Kind::String) throw bad();
-    if (!items[at].string.empty()) {
-      out.groupId = "__art_group__:" + items[at].string;
-      out.groupLabel = artDisplayText(items[at].string);
-    }
-    if (items.size() > at + 1) {
-      if (items[at + 1].kind != JsonValue::Kind::String) throw bad();
-      out.hint = artDisplayText(items[at + 1].string);
-    }
-  };
-
-  switch (baseType) {
-    case ParameterType::Boolean:
-      if (items.size() < 2 || items.size() > 5) throw bad();
-      if (items.size() >= 4) setGroupTooltip(3);
+      if (value.type == persist_json::Type::Boolean) return value.raw == "true";
       break;
-
-    case ParameterType::Double:
-      if (items.size() < 4 || items.size() > 8 ||
-          items[2].kind != JsonValue::Kind::Number || items[3].kind != JsonValue::Kind::Number ||
-          !std::isfinite(items[2].number) || !std::isfinite(items[3].number))
-        throw bad();
-      out.hasRange = true;
-      out.min = items[2].number;
-      out.max = items[3].number;
-      out.step = 1.0;
-      if (items.size() >= 5 && items[4].kind != JsonValue::Kind::Number) throw bad();
-      if (items.size() >= 6) {
-        if (items[5].kind != JsonValue::Kind::Number || !std::isfinite(items[5].number)) throw bad();
-        out.step = items[5].number;
-      } else if (items.size() >= 5) {
-        out.step = (out.max - out.min) / 100.0;
-      }
-      if (items.size() >= 7) setGroupTooltip(6);
+    case ParameterType::Double: {
+      double number;
+      if (persist_json::finiteNumber(value, number)) return number;
       break;
-
+    }
     case ParameterType::Integer:
-      if (items.size() < 3 || items.size() > 7) throw bad();
-      if (items[2].kind == JsonValue::Kind::Array) {
-        if (items[2].items.empty()) throw bad();
-        out.type = ParameterType::Choice;
-        bool strings = true;
-        for (const JsonValue &choice : items[2].items) {
-          if (choice.kind != JsonValue::Kind::String) { strings = false; break; }
-        }
-        if (strings) {
-          for (size_t i = 0; i < items[2].items.size(); ++i) {
-            out.choices.push_back(artDisplayText(items[2].items[i].string));
-            out.choiceValues.push_back((int)i);
-          }
-        } else {
-          for (const JsonValue &choice : items[2].items) {
-            if (choice.kind != JsonValue::Kind::Array || choice.items.size() != 2 ||
-                choice.items[0].kind != JsonValue::Kind::String)
-              throw bad();
-            int value = 0;
-            if (!jsonInteger(choice.items[1], value) || value < 0) throw bad();
-            out.choices.push_back(artDisplayText(choice.items[0].string));
-            out.choiceValues.push_back(value);
-          }
-        }
-        if (items.size() >= 4) {
-          int ignored = 0;
-          if (!jsonInteger(items[3], ignored)) throw bad();
-        }
-        if (items.size() >= 5) setGroupTooltip(4);
-      } else {
-        if (items.size() < 4) throw bad();
-        int lo = 0, hi = 0;
-        if (!jsonInteger(items[2], lo) || !jsonInteger(items[3], hi)) throw bad();
-        out.hasRange = true;
-        out.min = lo;
-        out.max = hi;
-        out.step = 1.0;
-        if (items.size() >= 5) {
-          int ignored = 0;
-          if (!jsonInteger(items[4], ignored)) throw bad();
-        }
-        if (items.size() >= 6) setGroupTooltip(5);
-      }
+    case ParameterType::Choice: {
+      int number;
+      if (artInteger(value, number)) return number;
       break;
-
+    }
     default:
-      throw bad();
-  }
-  return out;
-}
-
-std::string readArtLabel(const std::string &path) {
-  std::ifstream in(path, std::ios::binary);
-  std::string line;
-  while (std::getline(in, line)) {
-    size_t pos = 0;
-    while (pos < line.size() && std::isspace((unsigned char)line[pos])) ++pos;
-    if (line.compare(pos, 2, "//") != 0) continue;
-    pos += 2;
-    while (pos < line.size() && std::isspace((unsigned char)line[pos])) ++pos;
-    static const std::string kTag = "@ART-label:";
-    if (line.compare(pos, kTag.size(), kTag) != 0) continue;
-    JsonValue value;
-    if (JsonReader(line.substr(pos + kTag.size())).parseDocument(value) &&
-        value.kind == JsonValue::Kind::String)
-      return artDisplayText(value.string);
+      break;
   }
   return {};
 }
 
-struct ArtPresetDefinition {
-  int line = 0;
-  std::string key;
-  std::string label;
-  std::vector<std::pair<std::string, JsonValue>> values;
-};
+//   bool   [name, label, default?, group?, tooltip?]
+//   float  [name, label, min, max, default?, step?, group?, tooltip?]
+//   int    [name, label, min, max, default?, group?, tooltip?]
+//   choice [name, label, [options...], default?, group?, tooltip?]  (int)
+void applyArtParamDefinition(const ArtParamDefinition &def, const std::string &file, ProcessorParameter &param,
+                             std::map<std::string, std::string> &groups) {
+  using persist_json::Type;
+  const auto &items = def.items;
+  const auto bad = [&](const char *details = "") {
+    return ContractError(file + ":" + std::to_string(def.line) + ": invalid @ART-param definition for " +
+                         param.id + details);
+  };
+  if (items[1].type != Type::String) throw bad();
+  const std::string label = artDisplayText(items[1].string);
+  if (!label.empty()) param.label = label;
 
-std::vector<ArtPresetDefinition> readArtPresetDefinitions(const std::string &path) {
-  std::vector<ArtPresetDefinition> presets;
-  std::vector<std::string> keys;
-  std::ifstream in(path, std::ios::binary);
-  const std::string file = fs::path(path).filename().string();
-  std::string line;
-  for (int number = 1; std::getline(in, line); ++number) {
-    size_t pos = 0;
-    while (pos < line.size() && std::isspace((unsigned char)line[pos])) ++pos;
-    if (line.compare(pos, 2, "//") == 0) pos += 2;
-    while (pos < line.size() && std::isspace((unsigned char)line[pos])) ++pos;
-    static const std::string kTag = "@ART-preset:";
-    if (line.compare(pos, kTag.size(), kTag) != 0) continue;
+  const auto setDefault = [&](size_t index) {
+    if (items.size() <= index) return;
+    param.defaultValue = artScalarValue(items[index], param.type);
+    if (std::holds_alternative<std::monostate>(param.defaultValue)) throw bad();
+  };
 
-    JsonValue root;
-    const std::string where = file + ":" + std::to_string(number) + ": ";
-    if (!JsonReader(line.substr(pos + kTag.size())).parseDocument(root) ||
-        root.kind != JsonValue::Kind::Array || root.items.size() < 3 ||
-        root.items[0].kind != JsonValue::Kind::String ||
-        root.items[1].kind != JsonValue::Kind::String ||
-        root.items[2].kind != JsonValue::Kind::Object)
-      throw ContractError(where + "invalid @ART-preset definition");
+  size_t groupIndex;
+  if (param.type == ParameterType::Boolean) {
+    if (items.size() > 5) throw bad();
+    // A non-boolean slot leaves the signature default or false in effect.
+    if (items.size() > 2 && items[2].type == Type::Boolean) setDefault(2);
+    groupIndex = 3;
+  } else if (param.type == ParameterType::Integer && items.size() > 2 && items[2].type == Type::Array) {
+    const auto &options = items[2].array;
+    if (items.size() > 7 || options.empty()) throw bad();
+    param.type = ParameterType::Choice;
+    const bool implicitValues = options.front().type == Type::String;
+    for (const auto &option : options) {
+      if (implicitValues) {
+        if (option.type != Type::String) throw bad();
+        param.choices.push_back(artDisplayText(option.string));
+        param.choiceValues.push_back(static_cast<int>(param.choiceValues.size()));
+      } else {
+        int value;
+        if (option.type != Type::Array || option.array.size() != 2 || option.array[0].type != Type::String ||
+            !artInteger(option.array[1], value) || value < 0)
+          throw bad();
+        param.choices.push_back(artDisplayText(option.array[0].string));
+        param.choiceValues.push_back(value);
+      }
+    }
+    setDefault(3);
+    groupIndex = 4;
+  } else {
+    const bool integer = param.type == ParameterType::Integer;
+    if (items.size() < 4 || items.size() > (integer ? 7u : 8u)) throw bad();
+    if (integer) {
+      int min, max;
+      if (!artInteger(items[2], min) || !artInteger(items[3], max)) throw bad();
+      param.min = min;
+      param.max = max;
+    } else if (!persist_json::finiteNumber(items[2], param.min) ||
+               !persist_json::finiteNumber(items[3], param.max)) {
+      throw bad();
+    }
+    if (param.min > param.max) throw bad(" (minimum exceeds maximum)");
+    param.hasRange = true;
+    param.displayMin = param.min;
+    param.displayMax = param.max;
+    param.step = 1.0;
+    setDefault(4);
 
-    ArtPresetDefinition preset;
-    preset.line = number;
-    preset.key = root.items[0].string;
-    preset.label = artDisplayText(root.items[1].string);
-    for (size_t i = 0; i < root.items[2].objectKeys.size(); ++i)
-      preset.values.emplace_back(root.items[2].objectKeys[i], root.items[2].objectValues[i]);
-    if (std::find(keys.begin(), keys.end(), preset.key) != keys.end())
-      throw ContractError(where + "duplicate @ART-preset definition for " + preset.key);
-    keys.push_back(preset.key);
-    presets.push_back(std::move(preset));
+    if (!integer) {
+      if (items.size() > 5) {
+        if (!persist_json::finiteNumber(items[5], param.step)) throw bad();
+      } else if (items.size() > 4) {
+        param.step = (param.max - param.min) / 100.0;
+      }
+    }
+    groupIndex = integer ? 5 : 6;
   }
-  return presets;
+
+  if (items.size() > groupIndex) {
+    const auto &group = items[groupIndex];
+    if (group.type != Type::String) throw bad();
+    if (!group.string.empty()) {
+      param.parent = "__art_group__:" + group.string;
+      groups.emplace(param.parent, artDisplayText(group.string));
+    }
+  }
+  if (items.size() > groupIndex + 1) {
+    const auto &tooltip = items[groupIndex + 1];
+    if (tooltip.type != Type::String) throw bad();
+    param.hint = artDisplayText(tooltip.string);
+  }
 }
 
 // CTL argument names cannot contain ':'. This control is transient.
@@ -646,24 +393,19 @@ constexpr const char *kArtPresetParameterId = "art:preset";
 struct CtlProcessor::Impl {
   // Fixed after load(): which CTL inputs are exposed and how.
   struct ParameterBinding {
-    std::string id;
-    std::string label;
-    std::string parent;
-    std::string hint;
+    ParameterBinding(const Ctl::FunctionArgPtr &input, ParameterType type) : arg(input) {
+      descriptor.id = input->name();
+      descriptor.label = descriptor.id;
+      descriptor.type = type;
+      descriptor.hasRange = false;
+    }
+
+    ProcessorParameter descriptor;
     Ctl::FunctionArgPtr arg;
-    ParameterType type = ParameterType::Unsupported;
-    ParameterValue defaultValue;
-    bool hasRange = false;
-    double min = 0.0;
-    double max = 1.0;
-    double step = 0.0;
-    std::vector<std::string> choices;
-    std::vector<int> choiceValues;
-    int metadataLine = 0;  // @ART-param line; 0 when the parameter has none
+    int metadataLine = std::numeric_limits<int>::max();  // Metadata-free controls follow the tagged ones.
   };
 
   struct ArtPreset {
-    std::string key;
     std::string label;
     std::vector<std::pair<size_t, ParameterValue>> values;
   };
@@ -679,14 +421,12 @@ struct CtlProcessor::Impl {
   Ctl::FunctionArgPtr bOut;
   Ctl::FunctionArgPtr aOut;
   std::vector<ParameterBinding> exposedParameters;
-  std::vector<std::pair<std::string, std::string>> artGroups;
+  std::map<std::string, std::string> artGroups;
   std::vector<ArtPreset> artPresets;
   // Last preset explicitly chosen on this live node (1-based; 0 = "(None)").
   // Guarded by parameterMutex. Never inferred, so a restored node shows
   // "(None)": its restored parameter values are authoritative.
   int selectedPreset = 0;
-  bool artDialect = false;
-  std::string artLabel;
 
   // Render execution owns the interpreter and argument registers exclusively.
   // Parameter reads and edits use the UI-facing values below and can overlap
@@ -707,7 +447,6 @@ struct CtlProcessor::Impl {
       case ParameterType::Double:
         return (double)*reinterpret_cast<const float *>(arg->data());
       case ParameterType::Integer:
-      case ParameterType::Choice:
         return *reinterpret_cast<const int *>(arg->data());
       case ParameterType::Boolean:
         return *reinterpret_cast<const bool *>(arg->data());
@@ -737,9 +476,9 @@ struct CtlProcessor::Impl {
     return shaped == -0.0 ? 0.0 : shaped;
   }
 
-  static bool normaliseValue(const ParameterBinding &binding, const ParameterValue &value, ParameterValue &out,
+  static bool normaliseValue(const ProcessorParameter &param, const ParameterValue &value, ParameterValue &out,
                              bool fallbackToFirstChoice = false) {
-    switch (binding.type) {
+    switch (param.type) {
       case ParameterType::Double: {
         const double *input = std::get_if<double>(&value);
         if (!input || !std::isfinite(*input)) return false;
@@ -748,13 +487,11 @@ struct CtlProcessor::Impl {
         // ART's scalar controls are Adjusters. setValue() first rounds to the
         // decimal precision implied by gui_step, the GTK adjustment clamps the
         // result to the declared slider range, and getValue() rounds again.
-        if (binding.hasRange) {
-          if (!std::isfinite(binding.min) || !std::isfinite(binding.max) || binding.min > binding.max)
-            return false;
-          v = artShapeValue(v, binding.step);
-          v = std::clamp(v, binding.min, binding.max);
+        if (param.hasRange) {
+          v = artShapeValue(v, param.step);
+          v = std::clamp(v, param.min, param.max);
           // Adjuster::getValue() shapes the clamped spin value again.
-          v = artShapeValue(v, binding.step);
+          v = artShapeValue(v, param.step);
         }
 
         // CTL float inputs are 32-bit. For ranged ART controls, clamp before
@@ -763,27 +500,21 @@ struct CtlProcessor::Impl {
 
         // Ranged ART controls conceptually hold the UI's rounded double value;
         // unbounded/plain CTL retains the existing exact float round-trip.
-        out = binding.hasRange ? v : (double)(float)v;
+        out = param.hasRange ? v : (double)(float)v;
         return true;
       }
       case ParameterType::Integer: {
         const int *input = std::get_if<int>(&value);
         if (!input) return false;
         int v = *input;
-        if (binding.hasRange) {
-          if (binding.min > binding.max ||
-              binding.min < (double)std::numeric_limits<int>::min() ||
-              binding.max > (double)std::numeric_limits<int>::max())
-            return false;
-          v = std::clamp(v, (int)binding.min, (int)binding.max);
-        }
+        if (param.hasRange) v = std::clamp(v, (int)param.min, (int)param.max);
         out = v;
         return true;
       }
       case ParameterType::Choice: {
         const int *v = std::get_if<int>(&value);
-        if (!v || binding.choiceValues.empty()) return false;
-        const auto &choices = binding.choiceValues;
+        if (!v) return false;
+        const auto &choices = param.choiceValues;
         if (std::find(choices.begin(), choices.end(), *v) != choices.end()) {
           out = *v;
         } else if (fallbackToFirstChoice) {
@@ -805,7 +536,7 @@ struct CtlProcessor::Impl {
   }
 
   static void writeValue(const ParameterBinding &binding, const ParameterValue &value) {
-    switch (binding.type) {
+    switch (binding.descriptor.type) {
       case ParameterType::Double:
         *reinterpret_cast<float *>(binding.arg->data()) = (float)std::get<double>(value);
         break;
@@ -823,45 +554,22 @@ struct CtlProcessor::Impl {
 
   int findParameter(const std::string &id) const {
     for (size_t i = 0; i < exposedParameters.size(); ++i)
-      if (exposedParameters[i].id == id) return (int)i;
+      if (exposedParameters[i].descriptor.id == id) return (int)i;
     return -1;
-  }
-
-  static ParameterValue artPresetValue(const JsonValue &value, ParameterType type,
-                                       const std::string &where, const std::string &name) {
-    switch (type) {
-      case ParameterType::Boolean:
-        if (value.kind != JsonValue::Kind::Bool)
-          throw ContractError(where + "invalid value for ART preset parameter " + name);
-        return value.boolean;
-      case ParameterType::Double:
-        if (value.kind != JsonValue::Kind::Number || !std::isfinite(value.number))
-          throw ContractError(where + "invalid value for ART preset parameter " + name);
-        return value.number;
-      case ParameterType::Integer:
-      case ParameterType::Choice: {
-        int v = 0;
-        if (!jsonInteger(value, v))
-          throw ContractError(where + "invalid value for ART preset parameter " + name);
-        return v;
-      }
-      default:
-        throw ContractError(where + "unsupported ART preset parameter " + name);
-    }
   }
 
   // The chosen preset stays shown while every value it maps still matches;
   // editing one of them shows "(None)". An empty preset never matches.
   int shownPresetLocked() const {
-    if (selectedPreset <= 0 || selectedPreset > (int)artPresets.size()) return 0;
+    if (selectedPreset == 0) return 0;
     const auto &values = artPresets[(size_t)selectedPreset - 1].values;
     if (values.empty()) return 0;
     for (const auto &entry : values)
-      if (entry.first >= parameterValues.size() || parameterValues[entry.first] != entry.second) return 0;
+      if (parameterValues[entry.first] != entry.second) return 0;
     return selectedPreset;
   }
 
-  void load(const std::string &path) {
+  std::string load(const std::string &path) {
     std::vector<std::string> modulePaths = Ctl::Interpreter::modulePaths();
     const std::string parent = fs::path(path).parent_path().string();
     if (!parent.empty() && std::find(modulePaths.begin(), modulePaths.end(), parent) == modulePaths.end())
@@ -873,6 +581,7 @@ struct CtlProcessor::Impl {
     // Standard CTL remains the primary contract. If the module does not define
     // main(), fall back to ART's documented ART_main entry point. Other errors
     // creating main() are not hidden by the compatibility fallback.
+    bool artDialect = false;
     try {
       function = interpreter.newFunctionCall("main");
     } catch (const std::exception &e) {
@@ -891,211 +600,172 @@ struct CtlProcessor::Impl {
     if (function->returnValue()->type().cast<Ctl::VoidType>().refcount() == 0)
       throw ContractError(artDialect ? "ART_main() must return void" : "CTL main() must return void");
 
-    if (artDialect) {
-      // ART defines the first three inputs positionally as varying float RGB
-      // channels, then optional spatial guides and script-defined parameters.
-      // It requires exactly three varying float RGB outputs.
-      if (function->numInputArgs() < 3)
-        throw ContractError("ART_main() must take three varying float RGB inputs");
-      if (function->numOutputArgs() != 3)
-        throw ContractError("ART_main() must have exactly three varying float RGB outputs (found " +
-                            std::to_string(function->numOutputArgs()) + ")");
+    std::string label;
+    if (artDialect) label = loadArt(path);
+    else loadStandard();
+    for (const auto &binding : exposedParameters) parameterValues.push_back(binding.descriptor.defaultValue);
+    return label;
+  }
 
-      rIn = function->inputArg(0);
-      gIn = function->inputArg(1);
-      bIn = function->inputArg(2);
-      rOut = function->outputArg(0);
-      gOut = function->outputArg(1);
-      bOut = function->outputArg(2);
+  std::string loadArt(const std::string &path) {
+    // ART defines the first three inputs positionally as varying float RGB
+    // channels, then optional spatial guides and script-defined parameters.
+    // It requires exactly three varying float RGB outputs.
+    if (function->numInputArgs() < 3)
+      throw ContractError("ART_main() must take three varying float RGB inputs");
+    if (function->numOutputArgs() != 3)
+      throw ContractError("ART_main() must have exactly three varying float RGB outputs (found " +
+                          std::to_string(function->numOutputArgs()) + ")");
 
-      if (!validVaryingFloat(rIn) || !validVaryingFloat(gIn) || !validVaryingFloat(bIn) ||
-          !validVaryingFloat(rOut) || !validVaryingFloat(gOut) || !validVaryingFloat(bOut))
-        throw ContractError("ART_main() RGB inputs and outputs must be varying float");
+    rIn = function->inputArg(0);
+    gIn = function->inputArg(1);
+    bIn = function->inputArg(2);
+    rOut = function->outputArg(0);
+    gOut = function->outputArg(1);
+    bOut = function->outputArg(2);
 
-      // Defaults follow ART's documented precedence: the @ART-param default,
-      // then the CTL default in ART_main, then zero/false. The same metadata
-      // also supplies presentation: labels, slider ranges/precision, groups
-      // and choice menus.
-      const std::string file = fs::path(path).filename().string();
-      artLabel = readArtLabel(path);
-      std::map<std::string, ArtParamDefinition> metadata = readArtParamDefinitions(path);
-      for (size_t i = 3; i < function->numInputArgs(); ++i) {
-        Ctl::FunctionArgPtr arg = function->inputArg(i);
-        const std::string &name = arg->name();
-        const ParameterType type = exposedParameterType(arg);
-        if (type == ParameterType::Unsupported) {
-          // ART reserves leading varying float inputs after RGB for guides,
-          // including a single implicit luminance guide without @ART-guides.
-          if (i == 3 && validVaryingFloat(arg) && metadata.count(name) == 0)
-            throw ContractError("ART spatial guides are not supported (input " + name + ")");
-          if (arg->isVarying())
-            throw ContractError("ART CTL parameter " + name + " must be uniform, not varying");
-          const Ctl::ArrayTypePtr array = arg->type().cast<Ctl::ArrayType>();
-          if (array.refcount() != 0 && array->elementType().cast<Ctl::FloatType>().refcount() != 0) {
-            if (array->size() == 2)
-              throw ContractError("ART CTL parameter " + name + " is a hue/saturation parameter (two floats); "
-                                  "ART hue/saturation parameters are not supported yet");
-            throw ContractError("ART CTL parameter " + name +
-                                " is a curve (float array); ART curve parameters are not supported yet");
-          }
-          if (array.refcount() != 0)
-            throw ContractError("ART CTL parameter " + name + " is an array; array parameters are not supported");
+    if (!validVaryingFloat(rIn) || !validVaryingFloat(gIn) || !validVaryingFloat(bIn) ||
+        !validVaryingFloat(rOut) || !validVaryingFloat(gOut) || !validVaryingFloat(bOut))
+      throw ContractError("ART_main() RGB inputs and outputs must be varying float");
+
+    // Defaults follow ART's documented precedence: the @ART-param default,
+    // then the CTL default in ART_main, then zero/false. The same metadata
+    // also supplies presentation: labels, slider ranges/precision, groups
+    // and choice menus.
+    const std::string file = fs::path(path).filename().string();
+    ArtMetadata metadata = readArtMetadata(path, file);
+    for (size_t i = 3; i < function->numInputArgs(); ++i) {
+      Ctl::FunctionArgPtr arg = function->inputArg(i);
+      const std::string &name = arg->name();
+      const ParameterType type = exposedParameterType(arg);
+      if (type == ParameterType::Unsupported) {
+        // ART reserves leading varying float inputs after RGB for guides,
+        // including a single implicit luminance guide without @ART-guides.
+        if (i == 3 && validVaryingFloat(arg) && metadata.parameters.count(name) == 0)
+          throw ContractError("ART spatial guides are not supported (input " + name + ")");
+        if (arg->isVarying())
+          throw ContractError("ART CTL parameter " + name + " must be uniform, not varying");
+        const Ctl::ArrayTypePtr array = arg->type().cast<Ctl::ArrayType>();
+        if (array.refcount() != 0 && array->elementType().cast<Ctl::FloatType>().refcount() != 0) {
+          if (array->size() == 2)
+            throw ContractError("ART CTL parameter " + name + " is a hue/saturation parameter (two floats); "
+                                "ART hue/saturation parameters are not supported yet");
           throw ContractError("ART CTL parameter " + name +
-                              " has an unsupported type; ART parameters must be float, int or bool");
+                              " is a curve (float array); ART curve parameters are not supported yet");
         }
+        if (array.refcount() != 0)
+          throw ContractError("ART CTL parameter " + name + " is an array; array parameters are not supported");
+        throw ContractError("ART CTL parameter " + name +
+                            " has an unsupported type; ART parameters must be float, int or bool");
+      }
 
-        ParameterBinding binding;
-        binding.id = name;
-        binding.label = name;
-        binding.arg = arg;
-        binding.type = type;
+      ParameterBinding binding(arg, type);
+      auto &param = binding.descriptor;
+      const auto def = metadata.parameters.find(name);
+      if (def != metadata.parameters.end()) {
+        applyArtParamDefinition(def->second, file, param, artGroups);
+        binding.metadataLine = def->second.line;
+        metadata.parameters.erase(def);
+      }
 
-        ParameterValue metadataDefault;
-        const auto def = metadata.find(name);
-        if (def != metadata.end()) {
-          const ArtPresentation presentation = artPresentation(def->second, type, file);
-          binding.type = presentation.type;
-          binding.label = presentation.label.empty() ? name : presentation.label;
-          binding.parent = presentation.groupId;
-          binding.metadataLine = def->second.line;
-          binding.hint = presentation.hint;
-          binding.hasRange = presentation.hasRange;
-          binding.min = presentation.min;
-          binding.max = presentation.max;
-          binding.step = presentation.step;
-          binding.choices = presentation.choices;
-          binding.choiceValues = presentation.choiceValues;
-          if (!presentation.groupId.empty() &&
-              std::find_if(artGroups.begin(), artGroups.end(), [&](const auto &group) {
-                return group.first == presentation.groupId;
-              }) == artGroups.end())
-            artGroups.emplace_back(presentation.groupId, presentation.groupLabel);
-
-          if (artMetadataDefault(def->second, type, file, metadataDefault))
-            binding.defaultValue = metadataDefault;
-        }
-        if (std::holds_alternative<std::monostate>(binding.defaultValue) && arg->hasDefaultValue()) {
+      if (std::holds_alternative<std::monostate>(param.defaultValue)) {
+        if (arg->hasDefaultValue()) {
           arg->setDefaultValue();
-          binding.defaultValue = readValue(arg, type);
-        } else if (std::holds_alternative<std::monostate>(binding.defaultValue)) {
+          param.defaultValue = readValue(arg, type);
+        } else {
           switch (type) {
-            case ParameterType::Double: binding.defaultValue = 0.0; break;
-            case ParameterType::Integer: binding.defaultValue = 0; break;
-            case ParameterType::Boolean: binding.defaultValue = false; break;
+            case ParameterType::Double: param.defaultValue = 0.0; break;
+            case ParameterType::Integer: param.defaultValue = 0; break;
+            case ParameterType::Boolean: param.defaultValue = false; break;
             default: break;
           }
         }
-        if (def != metadata.end()) metadata.erase(def);
-
-        ParameterValue normalisedDefault;
-        // ART's picker selects the first option for an unmapped script default.
-        if (!normaliseValue(binding, binding.defaultValue, normalisedDefault,
-                            /*fallbackToFirstChoice=*/true))
-          throw ContractError("ART CTL parameter " + name + " has an invalid default value");
-        binding.defaultValue = std::move(normalisedDefault);
-
-        parameterValues.push_back(binding.defaultValue);
-        exposedParameters.push_back(std::move(binding));
       }
 
-      // As in ART, metadata must describe parameters that exist.
-      if (!metadata.empty())
-        throw ContractError(file + ":" + std::to_string(metadata.begin()->second.line) +
-                            ": @ART-param refers to unknown ART_main parameter " + metadata.begin()->first);
+      // ART's picker selects the first option for an unmapped script default.
+      ParameterValue normalisedDefault;
+      if (!normaliseValue(param, param.defaultValue, normalisedDefault, /*fallbackToFirstChoice=*/true))
+        throw ContractError("ART CTL parameter " + name + " has an invalid default value");
+      param.defaultValue = std::move(normalisedDefault);
+      exposedParameters.push_back(std::move(binding));
+    }
 
-      // ART presents controls in @ART-param line order, not ART_main argument
-      // order. Metadata-free parameters (a RawNode extension) follow in
-      // argument order.
-      std::vector<size_t> order(exposedParameters.size());
-      for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-      const auto displayKey = [&](size_t i) {
-        const int line = exposedParameters[i].metadataLine;
-        return line > 0 ? line : std::numeric_limits<int>::max();
-      };
-      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return displayKey(a) < displayKey(b); });
-      std::vector<ParameterBinding> sortedBindings;
-      std::vector<ParameterValue> sortedValues;
-      for (size_t i : order) {
-        sortedBindings.push_back(std::move(exposedParameters[i]));
-        sortedValues.push_back(std::move(parameterValues[i]));
+    // As in ART, metadata must describe parameters that exist.
+    if (!metadata.parameters.empty()) {
+      const auto &unknown = *metadata.parameters.begin();
+      throw ContractError(file + ":" + std::to_string(unknown.second.line) +
+                          ": @ART-param refers to unknown ART_main parameter " + unknown.first);
+    }
+
+    // ART presents controls in metadata line order. Metadata-free parameters
+    // follow in signature order.
+    std::stable_sort(exposedParameters.begin(), exposedParameters.end(),
+                     [](const ParameterBinding &a, const ParameterBinding &b) {
+                       return a.metadataLine < b.metadataLine;
+                     });
+
+    // ART presets are partial parameter maps. Selecting one changes only the
+    // parameters it names; the selector itself is presentation state, not
+    // edit state, so graph capture persists only the resulting parameter values.
+    for (const ArtPresetDefinition &definition : metadata.presets) {
+      ArtPreset preset;
+      preset.label = definition.label;
+      const std::string where = file + ":" + std::to_string(definition.line) + ": ";
+      for (const auto &[name, json] : definition.values) {
+        const int index = findParameter(name);
+        if (index < 0)
+          throw ContractError(where + "@ART-preset refers to unknown ART_main parameter " + name);
+
+        const auto &param = exposedParameters[index].descriptor;
+        const ParameterValue raw = artScalarValue(json, param.type);
+        ParameterValue value;
+        // Match ART's first-option fallback for unmapped preset choices.
+        if (!normaliseValue(param, raw, value, /*fallbackToFirstChoice=*/true))
+          throw ContractError(where + "invalid value for ART preset parameter " + name);
+        preset.values.emplace_back(index, std::move(value));
       }
-      exposedParameters = std::move(sortedBindings);
-      parameterValues = std::move(sortedValues);
+      artPresets.push_back(std::move(preset));
+    }
+    return metadata.label.value_or("");
+  }
 
-      // ART presets are partial parameter maps. Selecting one changes only the
-      // parameters it names; the selector itself is presentation state, not
-      // edit state, so graph capture persists only the resulting parameter values.
-      for (const ArtPresetDefinition &definition : readArtPresetDefinitions(path)) {
-        ArtPreset preset;
-        preset.key = definition.key;
-        preset.label = definition.label.empty() ? definition.key : definition.label;
-        const std::string where = file + ":" + std::to_string(definition.line) + ": ";
-        for (const auto &member : definition.values) {
-          const int index = findParameter(member.first);
-          if (index < 0)
-            throw ContractError(where + "@ART-preset refers to unknown ART_main parameter " + member.first);
-          const ParameterValue raw =
-              artPresetValue(member.second, exposedParameters[(size_t)index].type, where, member.first);
-          ParameterValue value;
-          // Match ART's first-option fallback for unmapped preset choices so
-          // the displayed, rendered and saved values agree.
-          if (!normaliseValue(exposedParameters[(size_t)index], raw, value,
-                              /*fallbackToFirstChoice=*/true))
-            throw ContractError(where + "invalid value for ART preset parameter " + member.first);
-          auto existing = std::find_if(preset.values.begin(), preset.values.end(),
-                                       [&](const auto &entry) { return entry.first == (size_t)index; });
-          if (existing != preset.values.end())
-            existing->second = value;
-          else
-            preset.values.emplace_back((size_t)index, value);
-        }
-        artPresets.push_back(std::move(preset));
-      }
-    } else {
-      rIn = function->findInputArg("rIn");
-      gIn = function->findInputArg("gIn");
-      bIn = function->findInputArg("bIn");
-      aIn = function->findInputArg("aIn");
-      rOut = function->findOutputArg("rOut");
-      gOut = function->findOutputArg("gOut");
-      bOut = function->findOutputArg("bOut");
-      aOut = function->findOutputArg("aOut");
+  void loadStandard() {
+    rIn = function->findInputArg("rIn");
+    gIn = function->findInputArg("gIn");
+    bIn = function->findInputArg("bIn");
+    aIn = function->findInputArg("aIn");
+    rOut = function->findOutputArg("rOut");
+    gOut = function->findOutputArg("gOut");
+    bOut = function->findOutputArg("bOut");
+    aOut = function->findOutputArg("aOut");
 
-      if (!validVaryingFloat(rIn) || !validVaryingFloat(gIn) || !validVaryingFloat(bIn))
-        throw ContractError("CTL main() must provide varying float rIn, gIn and bIn inputs");
-      if (!validVaryingFloat(rOut) || !validVaryingFloat(gOut) || !validVaryingFloat(bOut))
-        throw ContractError("CTL main() must provide varying float rOut, gOut and bOut outputs");
-      if (aIn.refcount() != 0 && !validVaryingFloat(aIn))
-        throw ContractError("CTL aIn must be a varying float when present");
-      if (aOut.refcount() != 0 && !validVaryingFloat(aOut))
-        throw ContractError("CTL aOut must be a varying float when present");
+    if (!validVaryingFloat(rIn) || !validVaryingFloat(gIn) || !validVaryingFloat(bIn))
+      throw ContractError("CTL main() must provide varying float rIn, gIn and bIn inputs");
+    if (!validVaryingFloat(rOut) || !validVaryingFloat(gOut) || !validVaryingFloat(bOut))
+      throw ContractError("CTL main() must provide varying float rOut, gOut and bOut outputs");
+    if (aIn.refcount() != 0 && !validVaryingFloat(aIn))
+      throw ContractError("CTL aIn must be a varying float when present");
+    if (aOut.refcount() != 0 && !validVaryingFloat(aOut))
+      throw ContractError("CTL aOut must be a varying float when present");
 
-      for (size_t i = 0; i < function->numInputArgs(); ++i) {
-        Ctl::FunctionArgPtr arg = function->inputArg(i);
-        const std::string &name = arg->name();
-        if (name == "rIn" || name == "gIn" || name == "bIn" || name == "aIn") continue;
-        if (!arg->hasDefaultValue())
-          throw ContractError("Unsupported required CTL input parameter: " + name);
+    for (size_t i = 0; i < function->numInputArgs(); ++i) {
+      Ctl::FunctionArgPtr arg = function->inputArg(i);
+      const std::string &name = arg->name();
+      if (name == "rIn" || name == "gIn" || name == "bIn" || name == "aIn") continue;
+      if (!arg->hasDefaultValue())
+        throw ContractError("Unsupported required CTL input parameter: " + name);
 
-        // Plain CTL provides a type/name/default but no UI range metadata.
-        // Defaulted scalar uniform float/int/bool inputs are therefore exposed
-        // through RawNode's generic parameter API as unbounded controls.
-        arg->setDefaultValue();
-        const ParameterType type = exposedParameterType(arg);
-        if (type == ParameterType::Unsupported) continue;
+      // Plain CTL provides a type/name/default but no UI range metadata.
+      // Defaulted scalar uniform float/int/bool inputs are therefore exposed
+      // through RawNode's generic parameter API as unbounded controls.
+      arg->setDefaultValue();
+      const ParameterType type = exposedParameterType(arg);
+      if (type == ParameterType::Unsupported) continue;
 
-        ParameterBinding binding;
-        binding.id = name;
-        binding.label = name;
-        binding.arg = arg;
-        binding.type = type;
-        if (!normaliseValue(binding, readValue(arg, type), binding.defaultValue))
-          throw ContractError("CTL parameter " + name + " has a non-finite default value");
-        parameterValues.push_back(binding.defaultValue);
-        exposedParameters.push_back(std::move(binding));
-      }
-
-      if (aIn.refcount() != 0 && aIn->hasDefaultValue()) aIn->setDefaultValue();
+      ParameterBinding binding(arg, type);
+      if (!normaliseValue(binding.descriptor, readValue(arg, type), binding.descriptor.defaultValue))
+        throw ContractError("CTL parameter " + name + " has a non-finite default value");
+      exposedParameters.push_back(std::move(binding));
     }
   }
 };
@@ -1122,12 +792,11 @@ std::unique_ptr<CtlProcessor> CtlProcessor::create(const std::string &path, std:
 
   try {
     auto impl = std::make_unique<Impl>();
-    impl->load(canonical);
-    std::string name = fs::path(canonical).stem().string();
-    if (impl->artDialect && !impl->artLabel.empty()) name = impl->artLabel;
-    if (name.empty()) name = "CTL";
+    std::string artLabel = impl->load(canonical);
+    if (artLabel.empty()) artLabel = fs::path(canonical).stem().string();
+    if (artLabel.empty()) artLabel = "CTL";
     return std::unique_ptr<CtlProcessor>(
-        new CtlProcessor(canonical, std::move(name), std::move(impl)));
+        new CtlProcessor(canonical, std::move(artLabel), std::move(impl)));
   } catch (const ContractError &e) {
     if (error) *error = e.what();
     return nullptr;
@@ -1146,7 +815,6 @@ std::string CtlProcessor::displayName() const { return name_; }
 
 std::vector<ProcessorParameter> CtlProcessor::parameters() const {
   std::vector<ProcessorParameter> out;
-  if (!impl_) return out;
 
   std::lock_guard<std::mutex> lock(impl_->parameterMutex);
   out.reserve(impl_->artGroups.size() + impl_->exposedParameters.size() + (impl_->artPresets.empty() ? 0 : 1));
@@ -1155,7 +823,6 @@ std::vector<ProcessorParameter> CtlProcessor::parameters() const {
     ProcessorParameter preset;
     preset.id = kArtPresetParameterId;
     preset.label = "Preset";
-    preset.hint = "ART CTL preset";
     preset.type = ParameterType::Choice;
     preset.value = impl_->shownPresetLocked();
     preset.defaultValue = 0;
@@ -1172,40 +839,18 @@ std::vector<ProcessorParameter> CtlProcessor::parameters() const {
 
   // As in ART's panel, each group appears where its first member does, so
   // grouped and ungrouped controls keep their relative order.
-  std::vector<std::string> emittedGroups;
+  std::set<std::string> emittedGroups;
   for (size_t i = 0; i < impl_->exposedParameters.size(); ++i) {
-    const auto &binding = impl_->exposedParameters[i];
-    if (!binding.parent.empty() &&
-        std::find(emittedGroups.begin(), emittedGroups.end(), binding.parent) == emittedGroups.end()) {
-      emittedGroups.push_back(binding.parent);
+    ProcessorParameter param = impl_->exposedParameters[i].descriptor;
+    if (!param.parent.empty() && emittedGroups.insert(param.parent).second) {
       ProcessorParameter group;
-      group.id = binding.parent;
-      group.label = binding.parent;
-      for (const auto &known : impl_->artGroups)
-        if (known.first == binding.parent && !known.second.empty()) group.label = known.second;
+      group.id = param.parent;
+      const std::string &label = impl_->artGroups.at(group.id);
+      group.label = label.empty() ? group.id : label;
       group.type = ParameterType::Group;
-      group.groupInitiallyOpen = true;
       out.push_back(std::move(group));
     }
-
-    ProcessorParameter param;
-    param.id = binding.id;
-    param.label = binding.label.empty() ? binding.id : binding.label;
-    param.parent = binding.parent;
-    param.hint = binding.hint.empty()
-                     ? (impl_->artDialect ? "ART CTL input parameter" : "Standard CTL input parameter")
-                     : binding.hint;
-    param.type = binding.type;
     param.value = impl_->parameterValues[i];
-    param.defaultValue = binding.defaultValue;
-    param.hasRange = binding.hasRange;
-    param.min = binding.min;
-    param.max = binding.max;
-    param.displayMin = binding.min;
-    param.displayMax = binding.max;
-    param.step = binding.step;
-    param.choices = binding.choices;
-    param.choiceValues = binding.choiceValues;
     out.push_back(std::move(param));
   }
   return out;
@@ -1213,7 +858,6 @@ std::vector<ProcessorParameter> CtlProcessor::parameters() const {
 
 bool CtlProcessor::setParameterValue(const std::string &id, const ParameterValue &value, bool notify) {
   (void)notify;
-  if (!impl_) return false;
 
   if (id == kArtPresetParameterId && !impl_->artPresets.empty()) {
     const int *selection = std::get_if<int>(&value);
@@ -1229,7 +873,7 @@ bool CtlProcessor::setParameterValue(const std::string &id, const ParameterValue
   const int index = impl_->findParameter(id);
   if (index < 0) return false;
   ParameterValue normalised;
-  if (!Impl::normaliseValue(impl_->exposedParameters[index], value, normalised)) return false;
+  if (!Impl::normaliseValue(impl_->exposedParameters[index].descriptor, value, normalised)) return false;
 
   // Takes effect from the next render; never waits for one in progress.
   std::lock_guard<std::mutex> lock(impl_->parameterMutex);
@@ -1239,14 +883,13 @@ bool CtlProcessor::setParameterValue(const std::string &id, const ParameterValue
 
 bool CtlProcessor::resetParameter(const std::string &id, bool notify) {
   (void)notify;
-  if (!impl_) return false;
 
   // Only script arguments have resettable values. The preset selector is transient UI state.
   const int index = impl_->findParameter(id);
   if (index < 0) return false;
 
   std::lock_guard<std::mutex> lock(impl_->parameterMutex);
-  impl_->parameterValues[index] = impl_->exposedParameters[index].defaultValue;
+  impl_->parameterValues[index] = impl_->exposedParameters[index].descriptor.defaultValue;
   return true;
 }
 
@@ -1262,7 +905,6 @@ void CtlProcessor::setRenderSize(int width, int height) {
 
 ProcessorResult CtlProcessor::render(const Image &input, Image &output, const RenderCancellation &cancellation) {
   if (cancellation.cancelled()) return ProcessorResult::success(); // Evaluator discards cancelled work.
-  if (!impl_) return ProcessorResult::failure(-1, "Invalid CTL processor");
 
   std::vector<ParameterValue> values;
   {
