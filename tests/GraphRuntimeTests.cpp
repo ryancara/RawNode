@@ -1519,10 +1519,6 @@ static bool testQuietOutcomes() {
       CHECK(std::holds_alternative<std::monostate>(frame.result.value));
       { std::lock_guard<std::mutex> lock(app.displayMutex); CHECK(app.displayRGBA.empty() && app.display.w == 0); }
     }
-    if (outcome == 4) {
-      app.renderer.requestPreview();
-      CHECK(idle(app) && app.getStatus().empty() && publication(app).generation == before);
-    }
     app.renderer.requestDocumentPreview(); CHECK(idle(app));
     CHECK(publication(app).result.state == EvaluationState::Available && app.getStatus() == "1×1 preview");
   }

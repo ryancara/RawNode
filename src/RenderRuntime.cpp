@@ -366,13 +366,7 @@ void RenderRuntime::runPreview() {
           if (message) overlayMask->diagnostics.push_back({DiagnosticLevel::Warning, *endpoint, message});
         }
       } else result = evaluateOwned(*endpoint, context, source, cancellation);
-      if (result.state == EvaluationState::Cancelled ||
-          (overlayMask && overlayMask->state == EvaluationState::Cancelled) || cancellation.cancelled()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // Supersession leaves progress to the successor or the owning operation.
-        if (gen == epoch_.load() && statusRevision) app_.clearStatus(kRenderingStatus, *statusRevision);
-        continue;
-      }
+      if (result.state == EvaluationState::Cancelled || cancellation.cancelled()) continue;
       std::string status;
       if (result.state == EvaluationState::Available) {
         int w = 0, h = 0;
@@ -383,6 +377,7 @@ void RenderRuntime::runPreview() {
       else status = result.state == EvaluationState::Unavailable ? "Preview unavailable" : "Render failed";
       for (const auto &diagnostic : result.diagnostics) status += " — " + diagnostic.message;
       if (overlayMask) {
+        if (overlayMask->state == EvaluationState::Cancelled) continue;
         if (overlayMask->state == EvaluationState::Inactive) status += " — Mask inactive (bypassed)";
         else if (overlayMask->state != EvaluationState::Available) status += " — Mask Overlay unavailable";
         for (const auto &diagnostic : overlayMask->diagnostics) {
